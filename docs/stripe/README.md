@@ -54,7 +54,8 @@ dodo-migrate stripe --migrate-types=customers,products
 - Recurring prices → Subscription products in Dodo Payments
 - Currency and pricing information
 - Active products only. Each active price becomes its own Dodo Payments product.
-- Prices without a fixed amount (tiered, metered, or customer-chosen) are skipped with a warning and must be recreated manually
+- Subscriptions bill at the Stripe price's interval (for example every 3 months) and renew for up to 20 years
+- Tiered, usage-based (metered), and customer-chosen prices are skipped with a warning and must be recreated manually
 
 **Coupons:**
 - Coupon codes and names
@@ -77,6 +78,8 @@ Re-running is safe. Anything an earlier run already created is detected and skip
 - Products, by the `stripe_price_id` stored in each migrated product's metadata
 - Coupons, by discount code (case-insensitive)
 - Customers, by email (case-insensitive)
+
+Earlier versions of this migrator created subscriptions that charged once every 240 months. When a re-run finds such products, it lists them and asks before fixing their billing frequency.
 
 #### Prerequisites:
 

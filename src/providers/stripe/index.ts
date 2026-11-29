@@ -5,6 +5,7 @@ import { logger } from '../../utils/logger';
 import { delay, retryWithBackoff } from '../../utils/common';
 import { getDodoCredentials, setupDodoClient, selectDodoBrand } from '../../utils/dodo';
 import type { CustomerCreateParams } from 'dodopayments/resources/customers';
+import type { Price, ProductListResponse } from 'dodopayments/resources/products';
 
 // Largest page size Stripe allows. Every Stripe list call must paginate: a single call returns at most this many items,
 // and prices.list returns only 10 per page when no limit is passed.
@@ -39,6 +40,49 @@ async function listAllDodo<T>(firstPage: Promise<{ items: T[]; hasNextPage(): bo
         page = await page.getNextPage();
     }
     return items;
+}
+
+// Billing frequency that earlier versions of this migrator set on every subscription (meant as a 20-year period in months)
+const LEGACY_FREQUENCY_COUNT = 240;
+
+type RecurringPrice = Extract<Price, { type: 'recurring_price' }>;
+type PlanToRepair = { productId: string; name: string; price: RecurringPrice };
+
+/**
+ * Fixes subscriptions that an earlier version of this migrator created with a billing frequency of 240 intervals,
+ * after showing them and asking for confirmation. Their price is updated to bill at the Stripe price's interval
+ * with a 20-year subscription period.
+ */
+async function repairLegacySubscriptionBilling(client: DodoPayments, plans: PlanToRepair[]): Promise<void> {
+    logger.warn(`\n${plans.length} subscription product(s) were created by an earlier version of this migrator with a wrong billing frequency (charged once every ${LEGACY_FREQUENCY_COUNT} intervals):`);
+    plans.forEach((plan, index) => {
+        logger.log(`${index + 1}. ${plan.name} (${plan.productId}) -> charge every ${plan.price.payment_frequency_count} ${plan.price.payment_frequency_interval.toLowerCase()}(s)`);
+    });
+
+    const repair = await select({
+        message: 'Fix the billing frequency of these products in Dodo Payments?',
+        choices: [
+            { name: 'Yes', value: 'yes' },
+            { name: 'No', value: 'no' }
+        ],
+    });
+
+    if (repair !== 'yes') {
+        logger.warn('Billing repair skipped. These products still charge once every 240 intervals until they are fixed.');
+        return;
+    }
+
+    let repaired = 0;
+    for (const plan of plans) {
+        try {
+            await retryWithBackoff(() => client.products.update(plan.productId, { price: plan.price }), { label: `repair product ${plan.name}` });
+            logger.success(`Fixed billing for: ${plan.name} (${plan.productId})`);
+            repaired++;
+        } catch (error: any) {
+            logger.error(`Failed to fix billing for: ${plan.name} (${plan.productId}) - ${error.message}`);
+        }
+    }
+    logger.log(`Billing repaired for ${repaired} of ${plans.length} product(s)`);
 }
 
 /**
@@ -163,15 +207,16 @@ async function migrateProducts(stripe: Stripe, client: DodoPayments, brand_id: s
 
         // Each Stripe price becomes one Dodo product stamped with metadata.stripe_price_id,
         // so prices that an earlier run already migrated can be skipped instead of duplicated.
-        const alreadyMigrated = new Map<string, string>();
+        const alreadyMigrated = new Map<string, ProductListResponse>();
         const dodoProducts = await listAllDodo(client.products.list({ brand_id, page_number: 0, page_size: DODO_PAGE_SIZE }));
         for (const dodoProduct of dodoProducts) {
             const stripePriceId = dodoProduct.metadata?.stripe_price_id;
             if (stripePriceId && !alreadyMigrated.has(String(stripePriceId))) {
-                alreadyMigrated.set(String(stripePriceId), dodoProduct.product_id);
+                alreadyMigrated.set(String(stripePriceId), dodoProduct);
             }
         }
         let alreadyMigratedCount = 0;
+        const PlansToRepair: PlanToRepair[] = [];
 
         const ProductsToMigrate: { type: 'one_time_product' | 'subscription_product', data: any }[] = [];
 
@@ -188,17 +233,40 @@ async function migrateProducts(stripe: Stripe, client: DodoPayments, brand_id: s
             }
 
             for (const price of prices) {
-                const existingDodoProductId = alreadyMigrated.get(price.id);
-                if (existingDodoProductId) {
-                    logger.log(`Skipping price ${price.id} of product ${product.name} - already migrated (Dodo Payments product ID: ${existingDodoProductId})`);
+                const existingDodoProduct = alreadyMigrated.get(price.id);
+                if (existingDodoProduct) {
+                    logger.log(`Skipping price ${price.id} of product ${product.name} - already migrated (Dodo Payments product ID: ${existingDodoProduct.product_id})`);
                     alreadyMigratedCount++;
+
+                    // Earlier versions of this migrator created every subscription with a billing frequency of 240
+                    // intervals (a monthly plan charged once every 240 months). Queue those for an explicit repair.
+                    const existingPrice = existingDodoProduct.price_detail;
+                    if (existingPrice?.type === 'recurring_price' && existingPrice.payment_frequency_count === LEGACY_FREQUENCY_COUNT) {
+                        PlansToRepair.push({
+                            productId: existingDodoProduct.product_id,
+                            name: existingDodoProduct.name || product.name,
+                            price: {
+                                ...existingPrice,
+                                payment_frequency_count: price.recurring?.interval_count ?? 1,
+                                subscription_period_interval: 'Year',
+                                subscription_period_count: 20
+                            }
+                        });
+                    }
                     continue;
                 }
 
-                // Tiered, metered, and customer-chosen prices have no unit_amount. Migrating them as a fixed price of 0
+                // Tiered and customer-chosen prices have no unit_amount. Migrating them as a fixed price of 0
                 // would create a free product, so they are skipped and must be recreated manually.
                 if (price.unit_amount === null) {
                     logger.warn(`Skipping price ${price.id} of product ${product.name} - it has no fixed amount (billing scheme "${price.billing_scheme}"${price.custom_unit_amount ? ', customer chooses the amount' : ''}). Recreate it manually in Dodo Payments.`);
+                    continue;
+                }
+
+                // Metered (usage-based) prices charge per unit used and can have a unit_amount. Creating them as a fixed
+                // recurring price would charge that per-unit amount as a flat fee, so they are skipped too.
+                if (price.recurring?.usage_type === 'metered') {
+                    logger.warn(`Skipping price ${price.id} of product ${product.name} - it is usage-based (metered). Recreate it manually in Dodo Payments with usage-based billing.`);
                     continue;
                 }
 
@@ -283,6 +351,10 @@ async function migrateProducts(stripe: Stripe, client: DodoPayments, brand_id: s
 
         if (alreadyMigratedCount > 0) {
             logger.log(`${alreadyMigratedCount} price(s) were already migrated by an earlier run and will be skipped`);
+        }
+
+        if (PlansToRepair.length > 0) {
+            await repairLegacySubscriptionBilling(client, PlansToRepair);
         }
 
         if (ProductsToMigrate.length === 0) {
