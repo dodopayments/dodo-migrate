@@ -206,7 +206,8 @@ async function migrateProducts(stripe: Stripe, client: DodoPayments, brand_id: s
 
                 if (isRecurring) {
                     const interval = price.recurring?.interval;
-                    const intervalCount = 240; // 20 years max subscription period
+                    // How many intervals pass between charges (Stripe allows e.g. "every 3 months")
+                    const paymentFrequencyCount = price.recurring?.interval_count ?? 1;
 
                     if (interval !== 'month' && interval !== 'year') {
                         logger.error(`Unsupported billing interval "${interval}" for product ${product.id}; skipping to avoid creating a wrong plan`);
@@ -236,10 +237,14 @@ async function migrateProducts(stripe: Stripe, client: DodoPayments, brand_id: s
                                 purchasing_power_parity: false,
                                 type: 'recurring_price',
                                 billing_period: interval === 'month' ? 'monthly' : 'yearly',
+                                // Charge every N months/years, as configured in Stripe
                                 payment_frequency_interval: paymentFrequencyInterval,
-                                payment_frequency_count: intervalCount,
-                                subscription_period_interval: paymentFrequencyInterval,
-                                subscription_period_count: intervalCount
+                                payment_frequency_count: paymentFrequencyCount,
+                                // Renew until cancelled: Dodo's recommended maximum subscription length of 20 years.
+                                // (Previously both counts were 240 with the billing interval, which charged monthly plans
+                                // once every 240 months and made yearly plans fail with "cannot exceed 20 years".)
+                                subscription_period_interval: 'Year',
+                                subscription_period_count: 20
                             },
                             brand_id: brand_id,
                             metadata: {
