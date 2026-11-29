@@ -79,7 +79,7 @@ Re-running is safe. Anything an earlier run already created is detected and skip
 - Coupons, by discount code (case-insensitive)
 - Customers, by email (case-insensitive)
 
-Earlier versions of this migrator created subscriptions that charged once every 240 months. When a re-run finds such products, it lists them and asks before fixing their billing frequency.
+Earlier versions of this migrator created subscriptions that charged once every 240 months. When a re-run finds such products, it lists them and asks before fixing their billing frequency. Products that earlier versions created from metered or tiered prices are not repaired: they are listed so they can be archived and recreated manually.
 
 #### Prerequisites:
 

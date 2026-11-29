@@ -217,6 +217,7 @@ async function migrateProducts(stripe: Stripe, client: DodoPayments, brand_id: s
         }
         let alreadyMigratedCount = 0;
         const PlansToRepair: PlanToRepair[] = [];
+        const UnrepairablePlans: string[] = [];
 
         const ProductsToMigrate: { type: 'one_time_product' | 'subscription_product', data: any }[] = [];
 
@@ -242,6 +243,13 @@ async function migrateProducts(stripe: Stripe, client: DodoPayments, brand_id: s
                     // intervals (a monthly plan charged once every 240 months). Queue those for an explicit repair.
                     const existingPrice = existingDodoProduct.price_detail;
                     if (existingPrice?.type === 'recurring_price' && existingPrice.payment_frequency_count === LEGACY_FREQUENCY_COUNT) {
+                        // Earlier versions also created metered and tiered prices as fixed subscriptions (at the per-unit
+                        // amount or at 0). Fixing only their billing frequency would turn them into a flat recurring fee,
+                        // so they are reported for manual recreation instead of being repaired.
+                        if (price.recurring?.usage_type === 'metered' || price.unit_amount === null) {
+                            UnrepairablePlans.push(`${existingDodoProduct.name || product.name} (${existingDodoProduct.product_id})`);
+                            continue;
+                        }
                         PlansToRepair.push({
                             productId: existingDodoProduct.product_id,
                             name: existingDodoProduct.name || product.name,
@@ -355,6 +363,11 @@ async function migrateProducts(stripe: Stripe, client: DodoPayments, brand_id: s
 
         if (PlansToRepair.length > 0) {
             await repairLegacySubscriptionBilling(client, PlansToRepair);
+        }
+
+        if (UnrepairablePlans.length > 0) {
+            logger.warn(`\n${UnrepairablePlans.length} product(s) were created by an earlier version of this migrator from usage-based (metered) or tiered Stripe prices, as fixed subscriptions charged once every ${LEGACY_FREQUENCY_COUNT} intervals. They cannot be repaired automatically. Archive them and recreate them manually in Dodo Payments:`);
+            UnrepairablePlans.forEach((plan, index) => logger.log(`${index + 1}. ${plan}`));
         }
 
         if (ProductsToMigrate.length === 0) {
