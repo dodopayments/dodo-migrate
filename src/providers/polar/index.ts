@@ -326,7 +326,7 @@ async function migrateProducts(polar: Polar, client: any, organization_id: strin
 
                     // Map billing period to payment/subscription intervals
                     // Dodo expects capitalized values: Day, Week, Month, Year
-                    // For standard subscriptions, payment frequency = subscription period
+                    // The customer is charged once per interval; the subscription itself lasts 20 years (see below)
                     const intervalUnit = billingPeriod === 'monthly' ? 'Month' : 'Year';
 
                     productsToMigrate.push({
@@ -346,8 +346,11 @@ async function migrateProducts(polar: Polar, client: any, organization_id: strin
                                 billing_period: billingPeriod,
                                 payment_frequency_count: 1,
                                 payment_frequency_interval: intervalUnit,
-                                subscription_period_count: 240, // 20 years max subscription period
-                                subscription_period_interval: intervalUnit
+                                // Renew until cancelled: Dodo's maximum subscription length of 20 years, always in years.
+                                // 240 in the billing interval only works for monthly plans; yearly plans became 240 years
+                                // and were rejected with "Subscription period cannot exceed 20 years".
+                                subscription_period_count: 20,
+                                subscription_period_interval: 'Year'
                             },
                             brand_id: brand_id
                         },
