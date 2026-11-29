@@ -602,12 +602,11 @@ async function migrateCustomers(client: DodoPayments, sales: GumroadSale[]): Pro
 }
 
 /**
- * Finds the Dodo product a sale's license key belongs to: the product made from the sale's Gumroad product,
- * narrowed by the purchased variant option and billing period when the Gumroad product was split into several.
+ * Finds the exact Dodo product a sale's license key belongs to: the one made from the sale's Gumroad product,
+ * purchased variant option, and billing period. Returns null when that exact product was not migrated, rather than
+ * falling back to another product of the same Gumroad product (e.g. a yearly key must never land on the monthly plan).
  */
 function dodoProductForSale(sale: GumroadSale, gumroadProduct: GumroadProduct | undefined, migratedProducts: Map<string, ProductListResponse>): ProductListResponse | null {
-    const candidates = [...migratedProducts.values()].filter((p) => p.metadata?.gumroad_product_id === sale.product_id);
-    if (candidates.length <= 1) return candidates[0] ?? null;
     if (!gumroadProduct) return null;
 
     // Sale variants come back as { "Category title": "Option name" }
@@ -631,7 +630,7 @@ async function ensureLicenseKeyDisabled(client: DodoPayments, key: string, produ
     const existing = keys.find((candidate) => candidate.key === key);
     if (!existing) throw new Error('the existing key could not be found in Dodo Payments');
     if (existing.status !== 'disabled') {
-        await client.licenseKeys.update(existing.id, { disabled: true });
+        await retryWithBackoff(() => client.licenseKeys.update(existing.id, { disabled: true }), { label: 'disable license key' });
     }
 }
 
@@ -682,7 +681,7 @@ async function migrateLicenseKeys(
         logger.warn(`${missingCustomer} license key(s) skipped - their buyer is not a Dodo Payments customer yet. Migrate customers first.`);
     }
     if (missingProduct > 0) {
-        logger.warn(`${missingProduct} license key(s) skipped - their product could not be matched to a migrated Dodo Payments product. Migrate products first.`);
+        logger.warn(`${missingProduct} license key(s) skipped - the exact product they were sold with (variant and billing period) has not been migrated to Dodo Payments. Migrate products first.`);
     }
     if (toCreate.length === 0) {
         logger.log('No license keys to migrate');
@@ -724,7 +723,7 @@ async function migrateLicenseKeys(
 
             if (lk.disabled) {
                 try {
-                    await client.licenseKeys.update(result.id, { disabled: true });
+                    await retryWithBackoff(() => client.licenseKeys.update(result.id, { disabled: true }), { label: 'disable license key' });
                 } catch (error: any) {
                     // The key now exists and is active in Dodo, so make this impossible to miss
                     logger.error(`License key ${lk.label} was created (ID: ${result.id}) but could NOT be disabled: ${error.message}. It is currently active - disable it manually.`);
