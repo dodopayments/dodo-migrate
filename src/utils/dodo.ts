@@ -48,3 +48,27 @@ export async function selectDodoBrand(client: DodoPayments, argv: any) {
     }
     return brand_id;
 }
+
+/**
+ * Maps a source-provider ID stored in product metadata (for example `paddle_price_id`) to the Dodo Payments products
+ * that were migrated from it, for every active product of the brand. Used to keep a discount's product restrictions.
+ *
+ * page_number must start at 0: the Dodo API is zero-based, but the SDK's pagination assumes the first page is 1 when
+ * page_number is absent and then requests page_number + 1, which would skip page 1 entirely.
+ */
+export async function mapMigratedProducts(client: DodoPayments, brandId: string, metadataKey: string): Promise<Map<string, string[]>> {
+    const map = new Map<string, string[]>();
+    let page = await client.products.list({ brand_id: brandId, page_number: 0, page_size: 100 });
+    while (true) {
+        for (const product of page.items) {
+            const sourceId = product.metadata?.[metadataKey];
+            if (sourceId === undefined || sourceId === null || sourceId === '') continue;
+            const ids = map.get(String(sourceId)) ?? [];
+            ids.push(product.product_id);
+            map.set(String(sourceId), ids);
+        }
+        if (!page.hasNextPage()) break;
+        page = await page.getNextPage();
+    }
+    return map;
+}

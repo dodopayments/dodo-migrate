@@ -1,7 +1,7 @@
 import DodoPayments from 'dodopayments';
 import { select, checkbox, password } from '@inquirer/prompts';
 import { logger } from '../../utils/logger';
-import { getDodoCredentials, setupDodoClient, selectDodoBrand } from '../../utils/dodo';
+import { getDodoCredentials, setupDodoClient, selectDodoBrand, mapMigratedProducts } from '../../utils/dodo';
 
 // Helper function to make Paddle API requests
 async function makePaddleRequest(endpoint: string, apiKey: string, options: RequestInit = {}, environment: 'production' | 'sandbox' = 'production') {
@@ -481,6 +481,12 @@ async function migrateDiscounts(apiKey: string, client: DodoPayments, brand_id: 
         // Transform Paddle discounts to Dodo format
         const discountsToMigrate: DiscountToMigrate[] = [];
 
+        // Paddle can restrict a discount to products (pro_...) or prices (pri_...). Look up the Dodo products migrated
+        // from them, so a restricted discount stays restricted instead of applying to every product.
+        const hasRestrictedDiscounts = discounts.some((d: any) => Array.isArray(d.restrict_to) && d.restrict_to.length > 0);
+        const dodoIdsByPaddleProduct = hasRestrictedDiscounts ? await mapMigratedProducts(client, brand_id, 'paddle_product_id') : new Map<string, string[]>();
+        const dodoIdsByPaddlePrice = hasRestrictedDiscounts ? await mapMigratedProducts(client, brand_id, 'paddle_price_id') : new Map<string, string[]>();
+
         for (const discount of discounts) {
             // Skip inactive discounts
             if (discount.status !== 'active') {
@@ -532,6 +538,28 @@ async function migrateDiscounts(apiKey: string, client: DodoPayments, brand_id: 
                 expiresAt = new Date(discount.expires_at).toISOString();
             }
 
+            // Product restrictions: keep them, or skip the discount if none of its products have been migrated yet
+            let restrictedTo: string[] | null = null;
+            if (Array.isArray(discount.restrict_to) && discount.restrict_to.length > 0) {
+                const ids = new Set<string>();
+                for (const paddleId of discount.restrict_to as string[]) {
+                    for (const dodoId of dodoIdsByPaddleProduct.get(paddleId) ?? dodoIdsByPaddlePrice.get(paddleId) ?? []) {
+                        ids.add(dodoId);
+                    }
+                }
+                if (ids.size === 0) {
+                    logger.warn(`Skipping discount "${discount.code}" - it is restricted to specific products, none of which have been migrated to Dodo Payments yet. Migrate products first so the restriction can be kept.`);
+                    continue;
+                }
+                restrictedTo = [...ids];
+            }
+
+            // Duration on subscriptions: Dodo applies a discount to every renewal unless subscription_cycles is set.
+            // In Paddle, recur=false means the first payment only; maximum_recurring_intervals caps the billing periods.
+            const subscriptionCycles: number | null = !discount.recur
+                ? 1
+                : (discount.maximum_recurring_intervals ?? null);
+
             const transformedDiscount: DiscountToMigrate = {
                 code: discount.code,
                 name: discount.description || discount.code,
@@ -539,6 +567,8 @@ async function migrateDiscounts(apiKey: string, client: DodoPayments, brand_id: 
                 amount: discountValue,
                 usage_limit: discount.usage_limit || null,
                 expires_at: expiresAt,
+                restricted_to: restrictedTo,
+                subscription_cycles: subscriptionCycles,
                 brand_id: brand_id
             };
 
@@ -570,6 +600,8 @@ async function migrateDiscounts(apiKey: string, client: DodoPayments, brand_id: 
             logger.log(`   Value: ${value}`);
             logger.log(`   Usage Limit: ${usageLimit}`);
             logger.log(`   Expires: ${expiration}`);
+            logger.log(`   Applies to: ${discount.restricted_to ? `${discount.restricted_to.length} product(s)` : 'All products'}`);
+            logger.log(`   Subscription duration: ${discount.subscription_cycles ? `${discount.subscription_cycles} billing period(s)` : 'Every renewal'}`);
         });
 
         logger.log('\n=====================================');

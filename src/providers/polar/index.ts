@@ -2,7 +2,7 @@ import { Polar } from '@polar-sh/sdk';
 import DodoPayments from 'dodopayments';
 import { select, checkbox, password } from '@inquirer/prompts';
 import { logger } from '../../utils/logger';
-import { getDodoCredentials, setupDodoClient, selectDodoBrand } from '../../utils/dodo';
+import { getDodoCredentials, setupDodoClient, selectDodoBrand, mapMigratedProducts } from '../../utils/dodo';
 import { delay, retryWithBackoff, type LicenseKeyToMigrate } from '../../utils/common';
 import { Product } from '@polar-sh/sdk/models/components/product.js';
 
@@ -501,6 +501,11 @@ async function migrateDiscounts(polar: Polar, client: DodoPayments, organization
         // Transform Polar discounts to Dodo format
         const discountsToMigrate: DiscountToMigrate[] = [];
 
+        // Polar can restrict a discount to specific products. Look up the Dodo products migrated from them, so a
+        // restricted discount stays restricted instead of applying to every product.
+        const hasRestrictedDiscounts = discounts.some((d: any) => Array.isArray(d.products) && d.products.length > 0);
+        const dodoIdsByPolarProduct = hasRestrictedDiscounts ? await mapMigratedProducts(client, brand_id, 'polar_product_id') : new Map<string, string[]>();
+
         for (const discount of discounts) {
             // Skip discounts that have already expired
             if (discount.endsAt && new Date(discount.endsAt) < new Date()) {
@@ -508,9 +513,32 @@ async function migrateDiscounts(polar: Polar, client: DodoPayments, organization
                 continue;
             }
 
-            // Warn if discount is restricted to specific products (not supported in Dodo)
-            if ('products' in discount && discount.products && discount.products.length > 0) {
-                logger.warn(`Discount "${discount.code}" is restricted to ${discount.products.length} specific products. Product restrictions cannot be migrated to Dodo Payments.`);
+            // Product restrictions: keep them, or skip the discount if none of its products have been migrated yet
+            let restrictedTo: string[] | null = null;
+            if (Array.isArray(discount.products) && discount.products.length > 0) {
+                const ids = new Set<string>();
+                for (const product of discount.products) {
+                    for (const dodoId of dodoIdsByPolarProduct.get(product.id) ?? []) ids.add(dodoId);
+                }
+                if (ids.size === 0) {
+                    logger.warn(`Skipping discount "${discount.code}" - it is restricted to specific products, none of which have been migrated to Dodo Payments yet. Migrate products first so the restriction can be kept.`);
+                    continue;
+                }
+                restrictedTo = [...ids];
+            }
+
+            // Duration on subscriptions: Dodo applies a discount to every renewal unless subscription_cycles is set.
+            // Mapped the same way as the Lemon Squeezy provider: once -> 1 cycle, repeating -> one cycle per month, forever -> no limit.
+            let subscriptionCycles: number | null = null;
+            if (discount.duration === 'once') {
+                subscriptionCycles = 1;
+            } else if (discount.duration === 'repeating') {
+                const durationInMonths = discount.durationInMonths;
+                if (typeof durationInMonths !== 'number' || durationInMonths <= 0) {
+                    logger.warn(`Skipping discount "${discount.code}" - invalid durationInMonths (${durationInMonths})`);
+                    continue;
+                }
+                subscriptionCycles = durationInMonths;
             }
 
             // Skip discounts without code
@@ -552,6 +580,8 @@ async function migrateDiscounts(polar: Polar, client: DodoPayments, organization
                 amount: discountValue,
                 usage_limit: discount.maxRedemptions || null,
                 expires_at: expiresAt,
+                restricted_to: restrictedTo,
+                subscription_cycles: subscriptionCycles,
                 brand_id: brand_id
             };
 
@@ -584,6 +614,8 @@ async function migrateDiscounts(polar: Polar, client: DodoPayments, organization
             logger.log(`   Value: ${value}`);
             logger.log(`   Usage Limit: ${usageLimit}`);
             logger.log(`   Expires: ${expiration}`);
+            logger.log(`   Applies to: ${discount.restricted_to ? `${discount.restricted_to.length} product(s)` : 'All products'}`);
+            logger.log(`   Subscription duration: ${discount.subscription_cycles ? `${discount.subscription_cycles} billing period(s)` : 'Every renewal'}`);
         });
 
         logger.log('\n=====================================');
