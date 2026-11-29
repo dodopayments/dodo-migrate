@@ -6,6 +6,7 @@ import MigrateLemonSqueezy from './providers/lemonsqueezy';
 import MigrateStripe from './providers/stripe';
 import MigratePolar from './providers/polar';
 import MigratePaddle from './providers/paddle';
+import MigrateGumroad from './providers/gumroad';
 
 // Silently check for the latest version of the package
 // Added a try catch block to ensure that any errors during the fetch process (example, NPM is down) do not crash the application
@@ -35,4 +36,5 @@ yargs(hideBin(process.argv))
     .command(MigrateStripe)
     .command(MigratePolar)
     .command(MigratePaddle)
+    .command(MigrateGumroad)
     .argv;
