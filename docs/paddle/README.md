@@ -56,6 +56,7 @@ dodo-migrate paddle --migrate-types=customers,products
 - Product name and description
 - One-time prices → One-time products in Dodo Payments
 - Recurring prices → Subscription products in Dodo Payments
+- Free trials (Paddle `trial_period` → trial days: 1 day per day, 7 per week, 30 per month, 365 per year)
 - Currency and pricing information
 - Tax-inclusive status (checked from Paddle's tax_mode field)
 - Active products only

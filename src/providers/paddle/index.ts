@@ -3,6 +3,24 @@ import { select, checkbox, password } from '@inquirer/prompts';
 import { logger } from '../../utils/logger';
 import { getDodoCredentials, setupDodoClient, selectDodoBrand } from '../../utils/dodo';
 
+const DAYS_PER_TRIAL_INTERVAL: Record<string, number> = {
+    day: 1,
+    week: 7,
+    month: 30,
+    year: 365
+};
+
+/**
+ * Converts a Paddle price's trial_period ({ interval, frequency }) to days.
+ * Returns 0 when there is no trial, and null when the trial cannot be converted (so the price is not migrated without it).
+ */
+function paddleTrialDays(trialPeriod: { interval?: string; frequency?: number } | null | undefined): number | null {
+    if (!trialPeriod) return 0;
+    const daysPerInterval = trialPeriod.interval ? DAYS_PER_TRIAL_INTERVAL[trialPeriod.interval] : undefined;
+    if (!daysPerInterval || typeof trialPeriod.frequency !== 'number' || trialPeriod.frequency <= 0) return null;
+    return trialPeriod.frequency * daysPerInterval;
+}
+
 // Helper function to make Paddle API requests
 async function makePaddleRequest(endpoint: string, apiKey: string, options: RequestInit = {}, environment: 'production' | 'sandbox' = 'production') {
     const baseUrl = environment === 'sandbox' ? 'https://sandbox-api.paddle.com' : 'https://api.paddle.com';
@@ -333,6 +351,17 @@ async function migrateProducts(apiKey: string, client: DodoPayments, brand_id: s
                         priceObject.tax_inclusive = true;
                     }
 
+                    // Keep the free trial. Without it, subscribers would be charged on the first day.
+                    // Paddle stores trials as { interval, frequency }; Dodo takes days (converted like the Lemon Squeezy provider).
+                    const trialDays = paddleTrialDays(price.trial_period);
+                    if (trialDays === null) {
+                        logger.warn(`Unsupported trial period ${JSON.stringify(price.trial_period)} for product "${product.name}", skipping this price.`);
+                        continue;
+                    }
+                    if (trialDays > 0) {
+                        priceObject.trial_period_days = trialDays;
+                    }
+
                     productsToMigrate.push({
                         type: 'subscription_product',
                         paddle_id: product.id,
@@ -404,6 +433,9 @@ async function migrateProducts(apiKey: string, client: DodoPayments, brand_id: s
             logger.log(`   Type: ${type}${billing}`);
             logger.log(`   Price: ${product.data.price.currency} ${price.toFixed(2)}`);
             logger.log(`   Tax Status: ${taxStatus}`);
+            if (product.data.price.trial_period_days) {
+                logger.log(`   Free trial: ${product.data.price.trial_period_days} days`);
+            }
             logger.log(`   Paddle ID: ${product.paddle_id}`);
         });
 
