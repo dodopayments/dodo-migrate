@@ -17,6 +17,7 @@ dodo-migrate lemonsqueezy
 - Only **percentage-based** discounts are supported (fixed amount discounts are skipped with a warning)
 - Preserves expiration dates and usage limits
 - Maps discount codes and names accurately
+- Keeps product limits: a coupon limited to certain products only applies to the Dodo Payments products migrated from them. Limited coupons whose products have not been migrated yet are skipped with a warning, so migrate products first (or together with coupons).
 
 #### License Key Migration Details:
 - Maps license keys to Dodo products and customers using the product and customer IDs found in Dodo Payments

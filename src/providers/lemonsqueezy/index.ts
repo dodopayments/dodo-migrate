@@ -1,4 +1,4 @@
-import { listProducts, lemonSqueezySetup, getStore, Store, listDiscounts, listCustomers, listLicenseKeys, listVariants, listPrices } from '@lemonsqueezy/lemonsqueezy.js';
+import { listProducts, lemonSqueezySetup, getStore, Store, listDiscounts, getDiscount, listCustomers, listLicenseKeys, listVariants, listPrices } from '@lemonsqueezy/lemonsqueezy.js';
 import { input, select, checkbox } from '@inquirer/prompts';
 import { logger } from '../../utils/logger';
 import { delay, type LicenseKeyToMigrate } from '../../utils/common';
@@ -151,6 +151,40 @@ async function fetchDodoCustomersByEmail(client: ReturnType<typeof setupDodoClie
     }
 
     return customersByEmail;
+}
+
+/**
+ * Returns the Dodo Payments products a Lemon Squeezy discount that is limited to certain products applies to.
+ *
+ * Lemon Squeezy links such a discount to variants, and each variant belongs to a product. This provider creates one
+ * Dodo product per Lemon Squeezy product, so the discount is limited to the Dodo products of those variants' products.
+ * Returns null when the discount's variants cannot be read, so the caller never falls back to "all products".
+ */
+async function dodoProductsForLimitedDiscount(
+    discountId: string,
+    migratedProducts: Map<string, { productId: string; name: string }>
+): Promise<string[] | null> {
+    // 5 req/s = 200ms delay
+    await delay(200);
+    const response = await getDiscount(discountId, { include: ['variants'] });
+    if (response.error || !response.data) {
+        logger.error(`Failed to read the products of discount ${discountId} from Lemon Squeezy!`, response.error);
+        return null;
+    }
+
+    const included: any[] = (response.data as any).included ?? [];
+    const lsProductIds = new Set(
+        included
+            .filter((resource) => resource.type === 'variants')
+            .map((variant) => String(variant.attributes.product_id))
+    );
+
+    const dodoProductIds: string[] = [];
+    for (const lsProductId of lsProductIds) {
+        const migrated = migratedProducts.get(lsProductId);
+        if (migrated) dodoProductIds.push(migrated.productId);
+    }
+    return dodoProductIds;
 }
 
 /**
@@ -544,6 +578,11 @@ export default {
 
             logger.log('Found ' + validDiscounts.length + ' valid (published) discounts');
 
+            // Discounts limited to certain products must stay limited: Dodo applies a discount to every product unless
+            // restricted_to is set. Their Lemon Squeezy products are matched to the Dodo products migrated from them.
+            const hasLimitedDiscounts = validDiscounts.some((discount: any) => discount.attributes.is_limited_to_products);
+            const migratedProducts = hasLimitedDiscounts ? await fetchMigratedDodoProducts(client, brand_id) : new Map<string, { productId: string; name: string }>();
+
             // Process each discount
             for (let discount of validDiscounts) {
                 // Only process percentage discounts - Dodo Payments SDK doesn't support fixed amount discounts
@@ -566,6 +605,21 @@ export default {
                         // "Forever" is represented by null or undefined in Dodo
                         subscriptionCycles = null;
                     }
+
+                    let restrictedTo: string[] | null = null;
+                    if (discount.attributes.is_limited_to_products) {
+                        const dodoProductIds = await dodoProductsForLimitedDiscount(discount.id, migratedProducts);
+                        if (dodoProductIds === null) {
+                            logger.warn(`Skipping discount "${discount.attributes.name}" (${discount.attributes.code}) - could not read which products it is limited to from Lemon Squeezy`);
+                            continue;
+                        }
+                        if (dodoProductIds.length === 0) {
+                            logger.warn(`Skipping discount "${discount.attributes.name}" (${discount.attributes.code}) - it is limited to specific products, none of which have been migrated to Dodo Payments yet. Migrate products first so the limit can be kept.`);
+                            continue;
+                        }
+                        restrictedTo = dodoProductIds;
+                    }
+
                     const discountData = {
                         name: discount.attributes.name,
                         code: discount.attributes.code,
@@ -575,7 +629,8 @@ export default {
                         usage_limit: discount.attributes.is_limited_redemptions ? discount.attributes.max_redemptions : null,
                         expires_at: discount.attributes.expires_at,
                         brand_id: brand_id,
-                        subscription_cycles: subscriptionCycles
+                        subscription_cycles: subscriptionCycles,
+                        restricted_to: restrictedTo
                     };
 
                     Coupons.push({ data: discountData });
@@ -592,7 +647,8 @@ export default {
                     const value = `${coupon.data.amount / 100}%`;
                     const expiry = coupon.data.expires_at ? ` (expires: ${new Date(coupon.data.expires_at).toLocaleDateString()})` : '';
                     const usage = coupon.data.usage_limit ? ` (max uses: ${coupon.data.usage_limit})` : '';
-                    logger.log(`${index + 1}. ${coupon.data.name} (${coupon.data.code}) - ${value}${expiry}${usage}`);
+                    const scope = coupon.data.restricted_to ? ` (limited to ${coupon.data.restricted_to.length} product(s))` : '';
+                    logger.log(`${index + 1}. ${coupon.data.name} (${coupon.data.code}) - ${value}${expiry}${usage}${scope}`);
                 });
 
                 // Ask the user for final confirmation before creating the coupons in Dodo Payments
