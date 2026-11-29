@@ -2,7 +2,55 @@ import Stripe from 'stripe';
 import DodoPayments from 'dodopayments';
 import { input, select, checkbox } from '@inquirer/prompts';
 import { logger } from '../../utils/logger';
+import { delay, retryWithBackoff } from '../../utils/common';
 import { getDodoCredentials, setupDodoClient, selectDodoBrand } from '../../utils/dodo';
+import type { CustomerCreateParams } from 'dodopayments/resources/customers';
+
+// Largest page size Stripe allows. Every Stripe list call must paginate: a single call returns at most this many items,
+// and prices.list returns only 10 per page when no limit is passed.
+const STRIPE_PAGE_SIZE = 100;
+const DODO_PAGE_SIZE = 100;
+
+/**
+ * Collects every item of a Stripe list call by following Stripe's auto-pagination.
+ */
+async function listAllStripe<T>(list: Stripe.ApiListPromise<T>): Promise<T[]> {
+    const items: T[] = [];
+    for await (const item of list) {
+        items.push(item);
+    }
+    return items;
+}
+
+/**
+ * Collects every item of a Dodo Payments list call.
+ *
+ * The first request must pass page_number: 0. The Dodo API is zero-based, but the SDK's pagination assumes the first
+ * page is 1 when page_number is absent and then requests page_number + 1, which would skip page 1 entirely.
+ */
+async function listAllDodo<T>(firstPage: Promise<{ items: T[]; hasNextPage(): boolean; getNextPage(): Promise<any> }>): Promise<T[]> {
+    const items: T[] = [];
+    let page = await firstPage;
+    while (true) {
+        items.push(...page.items);
+        if (!page.hasNextPage()) break;
+        // 10 req/s = 100ms delay
+        await delay(100);
+        page = await page.getNextPage();
+    }
+    return items;
+}
+
+/**
+ * Stripe stores customer phone numbers as free text. Only numbers that are clearly in international (E.164) format,
+ * once spaces, dashes, dots and brackets are removed, are migrated, so a badly formatted phone number can never cause
+ * the whole customer to be rejected.
+ */
+function toInternationalPhoneNumber(phone: string | null | undefined): string | null {
+    if (!phone) return null;
+    const compact = phone.replace(/[\s\-.()]/g, '');
+    return /^\+[1-9]\d{6,14}$/.test(compact) ? compact : null;
+}
 
 export default {
     command: 'stripe [arguments]',
@@ -101,32 +149,59 @@ async function migrateProducts(stripe: Stripe, client: DodoPayments, brand_id: s
     logger.log('\nStarting products migration...');
 
     try {
-        const products = await stripe.products.list({
-            limit: 100,
+        const products = await listAllStripe(stripe.products.list({
+            limit: STRIPE_PAGE_SIZE,
             active: true
-        });
+        }));
 
-        if (products.data.length === 0) {
+        if (products.length === 0) {
             logger.log('No active products found in Stripe');
             return false;
         }
 
-        logger.log(`Found ${products.data.length} active products in Stripe`);
+        logger.log(`Found ${products.length} active products in Stripe`);
+
+        // Each Stripe price becomes one Dodo product stamped with metadata.stripe_price_id,
+        // so prices that an earlier run already migrated can be skipped instead of duplicated.
+        const alreadyMigrated = new Map<string, string>();
+        const dodoProducts = await listAllDodo(client.products.list({ brand_id, page_number: 0, page_size: DODO_PAGE_SIZE }));
+        for (const dodoProduct of dodoProducts) {
+            const stripePriceId = dodoProduct.metadata?.stripe_price_id;
+            if (stripePriceId && !alreadyMigrated.has(String(stripePriceId))) {
+                alreadyMigrated.set(String(stripePriceId), dodoProduct.product_id);
+            }
+        }
+        let alreadyMigratedCount = 0;
 
         const ProductsToMigrate: { type: 'one_time_product' | 'subscription_product', data: any }[] = [];
 
-        for (const product of products.data) {
-            const prices = await stripe.prices.list({
+        for (const product of products) {
+            const prices = await listAllStripe(stripe.prices.list({
                 product: product.id,
-                active: true
-            });
+                active: true,
+                limit: STRIPE_PAGE_SIZE
+            }));
 
-            if (prices.data.length === 0) {
+            if (prices.length === 0) {
                 logger.log(`Skipping product ${product.name} - no active prices found`);
                 continue;
             }
 
-            for (const price of prices.data) {
+            for (const price of prices) {
+                const existingDodoProductId = alreadyMigrated.get(price.id);
+                if (existingDodoProductId) {
+                    logger.log(`Skipping price ${price.id} of product ${product.name} - already migrated (Dodo Payments product ID: ${existingDodoProductId})`);
+                    alreadyMigratedCount++;
+                    continue;
+                }
+
+                // Tiered, metered, and customer-chosen prices have no unit_amount. Migrating them as a fixed price of 0
+                // would create a free product, so they are skipped and must be recreated manually.
+                if (price.unit_amount === null) {
+                    logger.warn(`Skipping price ${price.id} of product ${product.name} - it has no fixed amount (billing scheme "${price.billing_scheme}"${price.custom_unit_amount ? ', customer chooses the amount' : ''}). Recreate it manually in Dodo Payments.`);
+                    continue;
+                }
+
                 const isRecurring = price.type === 'recurring';
 
                 if (isRecurring) {
@@ -156,7 +231,7 @@ async function migrateProducts(stripe: Stripe, client: DodoPayments, brand_id: s
                             type: 'subscription',
                             price: {
                                 currency: price.currency.toUpperCase(),
-                                price: price.unit_amount || 0,
+                                price: price.unit_amount,
                                 discount: 0,
                                 purchasing_power_parity: false,
                                 type: 'recurring_price',
@@ -184,7 +259,7 @@ async function migrateProducts(stripe: Stripe, client: DodoPayments, brand_id: s
                             type: 'one_time',
                             price: {
                                 currency: price.currency.toUpperCase(),
-                                price: price.unit_amount || 0,
+                                price: price.unit_amount,
                                 discount: 0,
                                 purchasing_power_parity: false,
                                 type: 'one_time_price'
@@ -199,6 +274,10 @@ async function migrateProducts(stripe: Stripe, client: DodoPayments, brand_id: s
                     });
                 }
             }
+        }
+
+        if (alreadyMigratedCount > 0) {
+            logger.log(`${alreadyMigratedCount} price(s) were already migrated by an earlier run and will be skipped`);
         }
 
         if (ProductsToMigrate.length === 0) {
@@ -226,7 +305,7 @@ async function migrateProducts(stripe: Stripe, client: DodoPayments, brand_id: s
             for (const product of ProductsToMigrate) {
                 logger.log(`Migrating product: ${product.data.name}`);
                 try {
-                    const createdProduct = await client.products.create(product.data);
+                    const createdProduct = await retryWithBackoff(() => client.products.create(product.data), { label: `create product ${product.data.name}` });
                     logger.success(`Migration for product: ${createdProduct.name} completed (Dodo Payments product ID: ${createdProduct.product_id})`);
                 } catch (error: any) {
                     logger.error(`Failed to migrate product: ${product.data.name} - ${error.message}`);
@@ -249,22 +328,36 @@ async function migrateCoupons(stripe: Stripe, client: DodoPayments, brand_id: st
     logger.log('\nStarting coupons migration...');
 
     try {
-        const coupons = await stripe.coupons.list({
-            limit: 100
-        });
+        const coupons = await listAllStripe(stripe.coupons.list({
+            limit: STRIPE_PAGE_SIZE
+        }));
 
-        if (coupons.data.length === 0) {
+        if (coupons.length === 0) {
             logger.log('No coupons found in Stripe');
             return false;
         }
 
-        logger.log(`Found ${coupons.data.length} coupons in Stripe`);
+        logger.log(`Found ${coupons.length} coupons in Stripe`);
+
+        // Discount codes are unique in Dodo Payments, so a code that already exists (from an earlier run or created by hand)
+        // is skipped instead of failing on create. Codes are compared case-insensitively.
+        const existingCodes = new Set(
+            (await listAllDodo(client.discounts.list({ page_number: 0, page_size: DODO_PAGE_SIZE })))
+                .map((discount) => discount.code.toLowerCase())
+        );
+        let alreadyMigratedCount = 0;
 
         const CouponsToMigrate: any[] = [];
 
-        for (const coupon of coupons.data) {
+        for (const coupon of coupons) {
             if (!coupon.valid) {
                 logger.log(`Skipping invalid coupon: ${coupon.id}`);
+                continue;
+            }
+
+            if (existingCodes.has(coupon.id.toLowerCase())) {
+                logger.log(`Skipping coupon ${coupon.id} - a discount with this code already exists in Dodo Payments`);
+                alreadyMigratedCount++;
                 continue;
             }
 
@@ -279,7 +372,11 @@ async function migrateCoupons(stripe: Stripe, client: DodoPayments, brand_id: st
                     amount: coupon.percent_off * 100, // Convert: 15 -> 1500, 20 -> 2000, etc.
                     usage_limit: coupon.max_redemptions || null,
                     expires_at: coupon.redeem_by ? new Date(coupon.redeem_by * 1000).toISOString() : null,
-                    brand_id: brand_id
+                    brand_id: brand_id,
+                    metadata: {
+                        stripe_coupon_id: coupon.id,
+                        migrated_from: 'stripe'
+                    }
                 });
             } else if (coupon.amount_off) {
                 logger.warn(`Skipping coupon ${coupon.id} (${coupon.name || coupon.id}) - Dodo Payments only supports percentage discounts, not fixed amount discounts`);
@@ -288,6 +385,10 @@ async function migrateCoupons(stripe: Stripe, client: DodoPayments, brand_id: st
                 logger.warn(`Skipping coupon ${coupon.id} - no discount value found`);
                 continue;
             }
+        }
+
+        if (alreadyMigratedCount > 0) {
+            logger.log(`${alreadyMigratedCount} coupon(s) already exist in Dodo Payments and will be skipped`);
         }
 
         if (CouponsToMigrate.length === 0) {
@@ -312,7 +413,7 @@ async function migrateCoupons(stripe: Stripe, client: DodoPayments, brand_id: st
             for (const coupon of CouponsToMigrate) {
                 logger.log(`Migrating coupon: ${coupon.name} (${coupon.code})`);
                 try {
-                    const createdCoupon = await client.discounts.create(coupon);
+                    const createdCoupon = await retryWithBackoff(() => client.discounts.create(coupon), { label: `create coupon ${coupon.code}` });
                     logger.success(`Migration for coupon: ${createdCoupon.name} completed (Dodo Payments discount ID: ${createdCoupon.discount_id})`);
                 } catch (error: any) {
                     logger.error(`Failed to migrate coupon: ${coupon.name} - ${error.message}`);
@@ -335,43 +436,82 @@ async function migrateCustomers(stripe: Stripe, client: DodoPayments, brand_id: 
     logger.log('\nStarting customers migration...');
 
     try {
-        const customers = await stripe.customers.list({
-            limit: 100
-        });
+        const customers = await listAllStripe(stripe.customers.list({
+            limit: STRIPE_PAGE_SIZE
+        }));
 
-        if (customers.data.length === 0) {
+        if (customers.length === 0) {
             logger.log('No customers found in Stripe');
             return false;
         }
 
-        logger.log(`Found ${customers.data.length} customers in Stripe`);
+        logger.log(`Found ${customers.length} customers in Stripe`);
 
-        const CustomersToMigrate: any[] = [];
+        // Customers are matched by lowercased email, the same way the Lemon Squeezy provider does it, so customers that
+        // already exist in Dodo Payments are not created again. Stripe allows several customers with the same email,
+        // so queued emails are tracked too, to avoid creating duplicates within a single run.
+        const dodoEmails = new Set<string>();
+        for (const dodoCustomer of await listAllDodo(client.customers.list({ page_number: 0, page_size: DODO_PAGE_SIZE }))) {
+            const email = dodoCustomer.email?.trim().toLowerCase();
+            if (email) dodoEmails.add(email);
+        }
+        const queuedEmails = new Set<string>();
+        let alreadyMigratedCount = 0;
+        let duplicateEmailCount = 0;
+        let missingEmailCount = 0;
+        let droppedPhoneCount = 0;
 
-        for (const customer of customers.data) {
-            if (customer.deleted) {
+        const CustomersToMigrate: CustomerCreateParams[] = [];
+
+        for (const customer of customers) {
+            // Stripe's list endpoint omits deleted customers, but the type allows them, so keep the guard
+            if ((customer as Stripe.Customer | Stripe.DeletedCustomer).deleted) {
                 logger.log(`Skipping deleted customer: ${customer.id}`);
                 continue;
             }
 
+            const email = customer.email?.trim().toLowerCase();
+            if (!email) {
+                // Dodo Payments requires an email for every customer
+                missingEmailCount++;
+                continue;
+            }
+
+            if (dodoEmails.has(email)) {
+                alreadyMigratedCount++;
+                continue;
+            }
+            if (queuedEmails.has(email)) {
+                duplicateEmailCount++;
+                continue;
+            }
+            queuedEmails.add(email);
+
+            const phoneNumber = toInternationalPhoneNumber(customer.phone);
+            if (customer.phone && !phoneNumber) droppedPhoneCount++;
+
             CustomersToMigrate.push({
-                email: customer.email || '',
+                email: customer.email!.trim(),
                 name: customer.name || '',
-                phone: customer.phone || '',
-                address: {
-                    line1: customer.address?.line1 || '',
-                    line2: customer.address?.line2 || '',
-                    city: customer.address?.city || '',
-                    state: customer.address?.state || '',
-                    postal_code: customer.address?.postal_code || '',
-                    country: customer.address?.country || ''
-                },
-                brand_id: brand_id,
+                phone_number: phoneNumber,
                 metadata: {
                     stripe_customer_id: customer.id,
                     migrated_from: 'stripe'
                 }
             });
+        }
+
+        if (alreadyMigratedCount > 0) {
+            logger.log(`${alreadyMigratedCount} customer(s) already exist in Dodo Payments (matched by email) and will be skipped`);
+        }
+        if (duplicateEmailCount > 0) {
+            logger.warn(`${duplicateEmailCount} Stripe customer(s) share an email with another Stripe customer. Only the first one with each email is migrated.`);
+        }
+        if (missingEmailCount > 0) {
+            logger.warn(`${missingEmailCount} Stripe customer(s) have no email and will be skipped, because Dodo Payments requires one`);
+        }
+        if (droppedPhoneCount > 0) {
+            logger.warn(`${droppedPhoneCount} customer phone number(s) are not in international format (for example +14155550123) and will not be migrated. The customers themselves are still migrated.`);
         }
 
         if (CustomersToMigrate.length === 0) {
@@ -394,9 +534,9 @@ async function migrateCustomers(stripe: Stripe, client: DodoPayments, brand_id: 
 
         if (migrateCustomers === 'yes') {
             for (const customer of CustomersToMigrate) {
-                logger.log(`Migrating customer: ${customer.name || customer.email || 'Unnamed'}`);
+                logger.log(`Migrating customer: ${customer.name || customer.email} (Stripe customer ID: ${customer.metadata?.stripe_customer_id})`);
                 try {
-                    const createdCustomer = await client.customers.create(customer);
+                    const createdCustomer = await retryWithBackoff(() => client.customers.create(customer), { label: `create customer ${customer.email}` });
                     logger.success(`Migration for customer: ${createdCustomer.name || createdCustomer.email} completed (Dodo Payments customer ID: ${createdCustomer.customer_id})`);
                 } catch (error: any) {
                     logger.error(`Failed to migrate customer: ${customer.name || customer.email} - ${error.message}`);
