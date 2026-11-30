@@ -101,11 +101,10 @@ export default {
                 demandOption: false
             })
             .option('paddle-environment', {
-                describe: 'Paddle environment',
+                describe: 'Paddle environment (defaults to sandbox for pdl_sdbx_ keys, production otherwise)',
                 type: 'string',
                 choices: ['production', 'sandbox'],
-                demandOption: false,
-                default: 'production'
+                demandOption: false
             })
             .option('dodo-api-key', {
                 describe: 'Dodo Payments API Key',
@@ -151,9 +150,9 @@ export default {
             })).trim();
         }
 
-        // Default to sandbox environment for safety
+        // Without --paddle-environment, pick the environment the key belongs to: sandbox keys start with pdl_sdbx_
         if (!argv['paddle-environment']) {
-            PADDLE_ENV = 'sandbox';
+            PADDLE_ENV = PROVIDER_API_KEY.startsWith('pdl_sdbx_') ? 'sandbox' : 'production';
         }
 
         const { apiKey: DODO_API_KEY, mode: MODE } = await getDodoCredentials(argv);

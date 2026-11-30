@@ -144,7 +144,15 @@ describe('paddle provider (mocked contract)', () => {
             expect(paddleHosts()).toEqual(['sandbox-api.paddle.com']);
         });
 
-        test('without --paddle-environment the handler falls back to sandbox', async () => {
+        test('without --paddle-environment a live key reads from api.paddle.com', async () => {
+            createPaddleFake({ products: [] });
+
+            await run({ ...argv('products', {}), 'provider-api-key': 'pdl_live_fake' });
+
+            expect(paddleHosts()).toEqual(['api.paddle.com']);
+        });
+
+        test('without --paddle-environment a sandbox key reads from sandbox-api.paddle.com', async () => {
             createPaddleFake(catalog(), 'sandbox');
 
             const result = await run(argv('products', {}));
