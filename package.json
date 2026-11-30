@@ -1,7 +1,10 @@
 {
   "scripts": {
     "dev": "bun --watch src/index.ts",
-    "build": "bun build ./src/index.ts --target node --outfile ./dist/index.js"
+    "build": "bun build ./src/index.ts --target node --outfile ./dist/index.js",
+    "typecheck": "tsc -p .",
+    "test": "bun test test/providers test/utils",
+    "test:e2e": "bun run build && bun test --timeout 900000 test/e2e"
   },
   "dependencies": {
     "@inquirer/prompts": "^7.10.1",
@@ -29,8 +32,10 @@
   "license": "GPL-3.0",
   "type": "module",
   "devDependencies": {
+    "@types/bun": "^1.4.5",
     "@types/node": "^24.10.7",
-    "@types/yargs": "^17.0.35"
+    "@types/yargs": "^17.0.35",
+    "typescript": "^5.9.3"
   },
   "bin": {
     "dodo-migrate": "./dist/index.js"

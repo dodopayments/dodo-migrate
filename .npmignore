@@ -5,4 +5,8 @@ run.sh
 .DS_Store
 bun.lock
 bun.lockb
-src/
+src/test
+.omo
+tsconfig.json
+.github
+.env*
