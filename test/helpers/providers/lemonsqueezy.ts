@@ -2,7 +2,8 @@
  * A fake Lemon Squeezy API (JSON:API, https://api.lemonsqueezy.com/v1), which @lemonsqueezy/lemonsqueezy.js reaches
  * through fetch. Lists honour `page[number]` / `page[size]` and answer `meta.page.{currentPage,lastPage,total}`;
  * variants filter by `filter[product_id]`, prices by `filter[variant_id]`; `GET /v1/discounts/:id?include=variants`
- * includes the variants listed in `discountVariants`.
+ * includes the variants listed in `discountVariants`. Any path listed in `failures` (e.g. `/v1/discounts/6`) answers
+ * that HTTP status instead.
  */
 import { RouteTable } from '../http';
 
@@ -18,11 +19,13 @@ export type LemonSqueezyFakeData = {
     licenseKeys: LsResource[];
     /** Variant IDs each discount is limited to, keyed by discount ID */
     discountVariants: Record<string, string[]>;
+    /** HTTP status to answer instead, keyed by request path (e.g. `/v1/products` or `/v1/discounts/6`) */
+    failures: Record<string, number>;
 };
 
 export const LEMONSQUEEZY_ORIGIN = 'https://api.lemonsqueezy.com';
 
-const TYPES: Record<Exclude<keyof LemonSqueezyFakeData, 'discountVariants'>, string> = {
+const TYPES: Record<Exclude<keyof LemonSqueezyFakeData, 'discountVariants' | 'failures'>, string> = {
     stores: 'stores',
     products: 'products',
     variants: 'variants',
@@ -36,6 +39,11 @@ const FILTERS: Partial<Record<keyof typeof TYPES, string>> = { variants: 'produc
 
 const toJsonApi = (type: string, resource: LsResource) => ({ type, id: resource.id, attributes: resource.attributes });
 
+function failureReply(data: LemonSqueezyFakeData, url: URL): { status: number; body: unknown } | null {
+    const status = data.failures[url.pathname];
+    return status === undefined ? null : { status, body: { errors: [{ status: String(status), detail: `fake failure for ${url.pathname}` }] } };
+}
+
 export function createLemonSqueezyFake(data: Partial<LemonSqueezyFakeData> = {}): RouteTable & { data: LemonSqueezyFakeData } {
     const full: LemonSqueezyFakeData = {
         stores: [{ id: '1', attributes: { name: 'Fake store', currency: 'USD' } }],
@@ -46,12 +54,15 @@ export function createLemonSqueezyFake(data: Partial<LemonSqueezyFakeData> = {})
         customers: [],
         licenseKeys: [],
         discountVariants: {},
+        failures: {},
         ...data
     };
     const table = new RouteTable(LEMONSQUEEZY_ORIGIN);
     for (const key of Object.keys(TYPES) as (keyof typeof TYPES)[]) {
         const type = TYPES[key];
         table.on('GET', `/v1/${type}`, ({ url }) => {
+            const failure = failureReply(full, url);
+            if (failure) return failure;
             const filterField = FILTERS[key];
             const filterValue = filterField ? url.searchParams.get(`filter[${filterField}]`) : null;
             const items = full[key].filter((r) => !filterField || filterValue === null || String(r.attributes[filterField]) === filterValue);
@@ -66,6 +77,8 @@ export function createLemonSqueezyFake(data: Partial<LemonSqueezyFakeData> = {})
             };
         });
         table.on('GET', `/v1/${type}/:id`, ({ params, url }) => {
+            const failure = failureReply(full, url);
+            if (failure) return failure;
             const resource = full[key].find((r) => r.id === params.id);
             if (!resource) return { status: 404, body: { errors: [{ detail: `${type} ${params.id} not found` }] } };
             const includeVariants = key === 'discounts' && (url.searchParams.get('include') ?? '').includes('variants');
