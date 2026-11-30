@@ -53,19 +53,33 @@ dodo-migrate stripe --migrate-types=customers,products
 - One-time prices → One-time products in Dodo Payments
 - Recurring prices → Subscription products in Dodo Payments
 - Currency and pricing information
-- Active products only
+- Active products only. Each active price becomes its own Dodo Payments product.
+- Subscriptions bill at the Stripe price's interval (for example every 3 months) and renew for up to 20 years
+- Tiered, usage-based (metered), and customer-chosen prices are skipped with a warning and must be recreated manually
 
 **Coupons:**
 - Coupon codes and names
-- Percentage and fixed amount discounts
+- Percentage discounts (fixed amount coupons are skipped with a warning)
 - Usage limits and expiration dates
 - Valid coupons only
 
 **Customers:**
-- Customer email, name, and phone
-- Billing address information
+- Customer email and name
+- Phone number, when it is in international format (for example `+14155550123`)
 - Metadata including original Stripe customer ID
 - Non-deleted customers only
+- Customers without an email are skipped, because Dodo Payments requires one. When several Stripe customers share an email, only the first is migrated.
+
+All products, prices, coupons, and customers are fetched, however many pages Stripe returns them in.
+
+#### Re-running the migration:
+
+Re-running is safe. Anything an earlier run already created is detected and skipped instead of duplicated:
+- Products, by the `stripe_price_id` stored in each migrated product's metadata
+- Coupons, by discount code (case-insensitive)
+- Customers, by email (case-insensitive)
+
+Earlier versions of this migrator created subscriptions that charged once every 240 months. When a re-run finds such products, it lists them and asks before fixing their billing frequency. Products that earlier versions created from metered or tiered prices are not repaired: they are listed so they can be archived and recreated manually.
 
 #### Prerequisites:
 
@@ -112,4 +126,4 @@ dodo-migrate stripe --migrate-types=customers,products
 **Migration errors for specific items**
 - Some items may fail due to validation errors
 - Check the error messages for specific issues
-- You can re-run the migration to retry failed items
+- You can re-run the migration to retry failed items. Items that were already migrated are skipped.
