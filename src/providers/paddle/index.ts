@@ -807,7 +807,8 @@ async function migrateCustomers(apiKey: string, client: DodoPayments, brand_id: 
 
             const transformedCustomer: CustomerToMigrate = {
                 email: customer.email,
-                ...(customer.name ? { name: customer.name } : {}),
+                // Dodo Payments requires a name, so a customer without one falls back to their email
+                name: customer.name || customer.email,
                 ...(addressBlock ? { address: addressBlock } : {}),
                 brand_id: brand_id,
                 metadata: {

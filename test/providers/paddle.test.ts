@@ -557,14 +557,10 @@ describe('paddle provider (mocked contract)', () => {
 
             expect(result.exitCodes).toEqual([0]);
             expect(dodo.customers.map((c) => c.email)).toEqual(['anon@example.com']);
-            expect(result.output).toContain('1. Unnamed');
+            expect(result.output).toContain('1. anon@example.com');
         });
 
-        // BUG: a Paddle customer without a name is sent to POST /customers with no `name`, but the Dodo API requires
-        // `name` (CreateCustomerRequest: required [name, email]; SDK CustomerCreateParams.name: string), so the real API
-        // rejects it with 422. Other providers fall back to the email (gumroad) or '' (stripe). The fake Dodo does not
-        // enforce `name`, so only this request-body check catches it.
-        test.skip('a customer without a name is sent with a name, as the Dodo API requires', async () => {
+        test('a customer without a name is sent with a name, as the Dodo API requires', async () => {
             createPaddleFake({ customers: [customer('ctm_1', 'anon@example.com', { name: null })] });
 
             await run(argv('customers'));
