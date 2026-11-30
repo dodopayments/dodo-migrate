@@ -559,3 +559,33 @@ describe('stripe', () => {
         });
     });
 });
+
+describe('stripe: free trials', () => {
+    let dodo: FakeDodo;
+
+    beforeEach(() => {
+        resetFetchRouter();
+        resetPrompts();
+        dodo = createFakeDodo();
+        setTTY(false);
+    });
+
+    afterEach(() => restoreTTY());
+
+    test('keeps the trial on subscription prices, and adds none where Stripe has none', async () => {
+        stripeFake.reset({
+            products: [{ id: 'prod_pro', name: 'Pro', description: null, active: true }],
+            prices: [
+                { ...monthlyPrice, id: 'price_trial', recurring: { ...monthlyPrice.recurring, trial_period_days: 14 } },
+                { ...monthlyPrice, id: 'price_no_trial', recurring: { ...monthlyPrice.recurring, trial_period_days: null } }
+            ]
+        });
+
+        const result = await runHandler(stripeProvider.handler, { 'provider-api-key': 'sk_test_fake', ...dodoArgv(dodo.brandId), 'migrate-types': 'products' });
+
+        const byPrice = (id: string) => dodo.products.find((p) => p.metadata?.stripe_price_id === id);
+        expect((byPrice('price_trial')?.price as any).trial_period_days).toBe(14);
+        expect((byPrice('price_no_trial')?.price as any).trial_period_days ?? 0).toBe(0);
+        expect(result.output).toContain('14-day free trial');
+    });
+});

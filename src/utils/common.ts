@@ -44,6 +44,26 @@ export async function retryWithBackoff<T>(
     throw new Error(`${label}: max retries exceeded`);
 }
 
+const DAYS_PER_TRIAL_INTERVAL: Record<string, number> = {
+    day: 1,
+    week: 7,
+    month: 30,
+    year: 365
+};
+
+/**
+ * Converts a trial given as an interval and a count (Paddle, Polar) to the days Dodo Payments takes in
+ * trial_period_days, the same way the Lemon Squeezy provider does: day 1, week 7, month 30, year 365.
+ * Returns 0 when there is no trial, and null when the trial can't be converted, so callers can skip the plan
+ * instead of migrating it without its trial.
+ */
+export function trialPeriodDays(interval: string | null | undefined, count: number | null | undefined): number | null {
+    if (!interval && !count) return 0;
+    const daysPerInterval = interval ? DAYS_PER_TRIAL_INTERVAL[interval] : undefined;
+    if (!daysPerInterval || typeof count !== 'number' || !Number.isInteger(count) || count <= 0) return null;
+    return count * daysPerInterval;
+}
+
 /** Billing interval of a source plan, as far as converting discount durations is concerned */
 export type PlanInterval = 'month' | 'year' | 'other';
 

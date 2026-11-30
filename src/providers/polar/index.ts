@@ -3,7 +3,7 @@ import DodoPayments from 'dodopayments';
 import { select, checkbox, password } from '@inquirer/prompts';
 import { logger } from '../../utils/logger';
 import { getDodoCredentials, setupDodoClient, selectDodoBrand, mapMigratedProducts, listDiscountCodes, mapCustomersByEmail } from '../../utils/dodo';
-import { delay, monthsToCycles, retryWithBackoff, type LicenseKeyToMigrate, type PlanInterval } from '../../utils/common';
+import { delay, monthsToCycles, retryWithBackoff, trialPeriodDays, type LicenseKeyToMigrate, type PlanInterval } from '../../utils/common';
 import { Product } from '@polar-sh/sdk/models/components/product.js';
 
 export default {
@@ -376,6 +376,14 @@ async function migrateProducts(polar: Polar, client: any, organization_id: strin
                     // The customer is charged once per interval; the subscription itself lasts 20 years (see below)
                     const intervalUnit = billingPeriod === 'monthly' ? 'Month' : 'Year';
 
+                    // Keep the free trial. Without it, subscribers to a trial plan would be charged on the first day.
+                    // Polar sets it on the product as an interval and a count; Dodo takes days.
+                    const trialDays = trialPeriodDays(product.trialInterval, product.trialIntervalCount);
+                    if (trialDays === null) {
+                        logger.warn(`Skipping "${variantName}" - its free trial (${product.trialIntervalCount} ${product.trialInterval}) can't be converted to days, and migrating it without the trial would charge subscribers immediately.`);
+                        continue;
+                    }
+
                     productsToMigrate.push({
                         type: 'subscription_product',
                         polar_id: product.id,
@@ -398,7 +406,8 @@ async function migrateProducts(polar: Polar, client: any, organization_id: strin
                                 // 240 in the billing interval only works for monthly plans; yearly plans became 240 years
                                 // and were rejected with "Subscription period cannot exceed 20 years".
                                 subscription_period_count: 20,
-                                subscription_period_interval: 'Year'
+                                subscription_period_interval: 'Year',
+                                ...(trialDays > 0 ? { trial_period_days: trialDays } : {})
                             },
                             brand_id: brand_id
                         },
@@ -451,6 +460,7 @@ async function migrateProducts(polar: Polar, client: any, organization_id: strin
             logger.log(`\n${index + 1}. ${product.data.name}`);
             logger.log(`   Type: ${type}${billing}`);
             logger.log(`   Price: ${product.data.price.currency} ${price.toFixed(2)}`);
+            if (product.data.price.trial_period_days) logger.log(`   Free trial: ${product.data.price.trial_period_days} days`);
             logger.log(`   Polar ID: ${product.polar_id}`);
 
             // Filter the license key benefits since that's managed by us
