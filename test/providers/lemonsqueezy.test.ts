@@ -144,10 +144,7 @@ describe('lemonsqueezy: products, license keys, failures and re-runs', () => {
         expect(second.output).toContain('already migrated');
     }, LS_TIMEOUT);
 
-    // BUG: coupons are not recognised on a re-run. The second run posts the same code again, Dodo answers 409 and the
-    // run reports "All coupon migrations failed!" (no duplicate is created, but the coupon step is never marked done).
-    // Paddle and Polar skip discounts that already exist; Lemon Squeezy should too. Out of scope for todo 7.
-    test.skip('a second run reports existing coupons as already migrated, not as failed', async () => {
+    test('a second run reports existing coupons as already migrated, not as failed', async () => {
         const data = { discounts: [discount(5, { code: 'AGAIN' })] };
 
         await run(data, 'coupons');

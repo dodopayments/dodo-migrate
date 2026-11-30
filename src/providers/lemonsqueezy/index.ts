@@ -2,7 +2,7 @@ import { listProducts, lemonSqueezySetup, getStore, Store, listDiscounts, getDis
 import { input, select, checkbox } from '@inquirer/prompts';
 import { logger } from '../../utils/logger';
 import { delay, monthsToCycles, type LicenseKeyToMigrate, type PlanInterval } from '../../utils/common';
-import { getDodoCredentials, setupDodoClient, selectDodoBrand } from '../../utils/dodo';
+import { getDodoCredentials, setupDodoClient, selectDodoBrand, listDiscountCodes } from '../../utils/dodo';
 import { ProductCreateParams } from 'dodopayments/resources';
 import { Product } from 'dodopayments/resources.js';
 
@@ -699,9 +699,24 @@ export default {
                     // Track migration results
                     let successCount = 0;
                     let failureCount = 0;
+                    let alreadyMigratedCount = 0;
+
+                    // Discount codes are unique in Dodo Payments, so a code that already exists (from an earlier run or
+                    // created by hand) is skipped instead of failing with a conflict
+                    let existingCodes = new Set<string>();
+                    try {
+                        existingCodes = await listDiscountCodes(client);
+                    } catch (error: any) {
+                        logger.warn(`Could not list existing discounts in Dodo Payments, so existing codes will not be skipped: ${error?.message ?? error}`);
+                    }
 
                     // Iterate all the stored coupons and create them in Dodo Payments
                     for (let coupon of Coupons) {
+                        if (existingCodes.has(String(coupon.data.code).toLowerCase())) {
+                            logger.log(`Skipping coupon: ${coupon.data.name} (${coupon.data.code}) - already migrated`);
+                            alreadyMigratedCount++;
+                            continue;
+                        }
                         logger.log('');
                         logger.log(`Migrating coupon: ${coupon.data.name} (${coupon.data.code})`);
                         try {
@@ -718,6 +733,9 @@ export default {
                     }
 
                     // Report results based on actual success/failure
+                    if (alreadyMigratedCount > 0) {
+                        logger.log(`${alreadyMigratedCount} coupon(s) were already migrated by an earlier run and were not created again.`);
+                    }
                     if (failureCount === 0) {
                         logger.success('All coupons migrated successfully!');
                         completedCoupons = true;
