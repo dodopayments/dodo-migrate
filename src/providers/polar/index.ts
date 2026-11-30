@@ -991,7 +991,7 @@ async function migrateLicenseKeys(
         let skippedCount = 0;
 
         for (const key of allKeys) {
-            if (key.status === 'revoked' || key.status === 'disabled') {
+            if (key.status === 'revoked') {
                 logger.log(`Skipping ${key.status} license key: ${key.id}`);
                 skippedCount++;
                 continue;
@@ -1024,6 +1024,7 @@ async function migrateLicenseKeys(
                 dodo_product_id: dodoProductId,
                 activations_limit: key.limitActivations ?? null,
                 expires_at: key.expiresAt ?? null,
+                disabled: key.status === 'disabled',
                 source_key_id: key.id,
                 display_key: `****${key.key.slice(-6)}`,
                 product_name: 'Product ' + polarProductId,
@@ -1044,7 +1045,7 @@ async function migrateLicenseKeys(
             logger.log(`${index + 1}. ${lk.display_key} - ${lk.customer_email} - ${limit} - Expires: ${expiry}`);
         });
         if (skippedCount > 0) {
-            logger.warn(`${skippedCount} license keys were skipped (revoked/disabled/unmapped)`);
+            logger.warn(`${skippedCount} license keys were skipped (revoked/unmapped)`);
         }
         logger.log('=====================================');
 
@@ -1080,10 +1081,29 @@ async function migrateLicenseKeys(
                     activations_limit: lk.activations_limit,
                     expires_at: lk.expires_at,
                 });
-                logger.success(`Migrated license key: ${lk.display_key} (Dodo ID: ${created.id})`);
+                if (lk.disabled) {
+                    try {
+                        await retryWithBackoff(() => client.licenseKeys.update(created.id, { disabled: true }), { label: 'disable license key' });
+                    } catch (disableError: any) {
+                        logger.error(`License key ${lk.display_key} was created (Dodo ID: ${created.id}) but could NOT be disabled: ${disableError.message}. It is currently active - disable it manually.`);
+                        errorCount++;
+                        continue;
+                    }
+                }
+                logger.success(`Migrated license key: ${lk.display_key}${lk.disabled ? ' (disabled)' : ''} (Dodo ID: ${created.id})`);
                 successCount++;
             } catch (error: any) {
                 if (error.status === 409) {
+                    // An earlier run may have created a disabled key and stopped before disabling it, so make sure it is disabled
+                    if (lk.disabled) {
+                        try {
+                            await ensureLicenseKeyDisabled(client, lk.key, lk.dodo_product_id);
+                        } catch (disableError: any) {
+                            logger.error(`License key ${lk.display_key} already exists in Dodo but could NOT be confirmed disabled: ${disableError.message}. It may be active - disable it manually.`);
+                            errorCount++;
+                            continue;
+                        }
+                    }
                     logger.warn(`License key ${lk.display_key} already exists in Dodo. Skipping.`);
                     duplicateCount++;
                 } else {
@@ -1106,4 +1126,24 @@ async function migrateLicenseKeys(
         logger.error('Failed to migrate license keys!', error.message);
         return false;
     }
+}
+
+/**
+ * Finds an existing Dodo license key by its key string within a product and disables it if it is still active.
+ * Throws if the key cannot be found, so the caller never reports it as done.
+ */
+async function ensureLicenseKeyDisabled(client: DodoPayments, key: string, productId: string): Promise<void> {
+    let page = await client.licenseKeys.list({ product_id: productId, page_number: 0, page_size: 100 });
+    while (true) {
+        const existing = page.items.find((candidate) => candidate.key === key);
+        if (existing) {
+            if (existing.status !== 'disabled') {
+                await retryWithBackoff(() => client.licenseKeys.update(existing.id, { disabled: true }), { label: 'disable license key' });
+            }
+            return;
+        }
+        if (!page.hasNextPage()) break;
+        page = await page.getNextPage();
+    }
+    throw new Error('the existing key could not be found in Dodo Payments');
 }

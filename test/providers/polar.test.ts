@@ -239,9 +239,7 @@ describe('polar: license keys', () => {
         expect(dodo.licenseKeys.map((lk) => [lk.activations_limit, lk.expires_at])).toEqual([[null, null]]);
     }, POLAR_TIMEOUT);
 
-    // BUG: disabled Polar keys are skipped, but the plan (and the Creem provider, which mirrors "the Polar path")
-    // expects them to be created and then disabled in Dodo, like Lemon Squeezy's --include-inactive-licenses does.
-    test.skip('BUG: a disabled key is created and then disabled', async () => {
+    test('a disabled key is created and then disabled', async () => {
         polarFake.reset(keyed('disabled'));
 
         await runHandler(polarProvider.handler, argv('products,customers,license_keys'));
