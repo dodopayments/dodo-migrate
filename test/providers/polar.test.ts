@@ -345,3 +345,15 @@ describe('polar: free trials', () => {
         expect(result.output).toContain("can't be converted to days");
     }, POLAR_TIMEOUT);
 });
+
+describe('polar: fixed-amount discounts', () => {
+    test('migrates a fixed-amount discount as a Dodo flat discount in its currency', async () => {
+        polarFake.reset({ products: [], discounts: [discount('FIVEOFF', { type: 'fixed', basisPoints: undefined, amount: 500, currency: 'usd', duration: 'forever' })] });
+
+        const result = await runHandler(polarProvider.handler, argv('discounts'));
+
+        const d = discountByCode('FIVEOFF') as any;
+        expect([d?.type, d?.amount, d?.currency_options]).toEqual(['flat', 500, [{ currency: 'USD', max_amount_possible: 500, minimum_subtotal: 0, is_default: true }]]);
+        expect(result.output).toContain('USD 5.00 off');
+    }, POLAR_TIMEOUT);
+});

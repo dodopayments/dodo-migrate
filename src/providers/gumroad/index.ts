@@ -3,7 +3,7 @@ import { password, select, checkbox } from '@inquirer/prompts';
 import type { ProductCreateParams, ProductListResponse } from 'dodopayments/resources/products';
 import type { DiscountCreateParams } from 'dodopayments/resources/discounts';
 import { logger } from '../../utils/logger';
-import { delay, retryWithBackoff } from '../../utils/common';
+import { delay, describeDiscountValue, flatDiscount, retryWithBackoff, type FlatCurrencyOption } from '../../utils/common';
 import { getDodoCredentials, setupDodoClient, selectDodoBrand } from '../../utils/dodo';
 
 const GUMROAD_API = 'https://api.gumroad.com/v2';
@@ -486,14 +486,29 @@ async function migrateDiscounts(
             logger.log(`Skipping expired discount code: ${code.name}`);
             continue;
         }
-        if (code.percent_off === undefined) {
-            logger.warn(`Skipping discount code ${code.name} - fixed amount codes are not migrated yet, only percentage codes`);
-            continue;
-        }
-        if (code.percent_off <= 0) {
-            // Dodo requires a discount of at least 1 basis point
-            logger.warn(`Skipping discount code ${code.name} - it gives a 0% discount`);
-            continue;
+        // Percentage codes become basis points. A fixed amount (amount_cents) becomes a Dodo flat discount in the currency
+        // of the products the code belongs to.
+        let value: { type: 'percentage' | 'flat'; amount: number; currency_options?: FlatCurrencyOption[] };
+        if (code.percent_off !== undefined) {
+            if (code.percent_off <= 0) {
+                // Dodo requires a discount of at least 1 basis point
+                logger.warn(`Skipping discount code ${code.name} - it gives a 0% discount`);
+                continue;
+            }
+            // Dodo expects basis points: 15% -> 1500
+            value = { type: 'percentage', amount: Math.round(code.percent_off * 100) };
+        } else {
+            const currencies = [...new Set(gumroadProducts.filter((p) => productIds.has(p.id)).map((p) => p.currency.toUpperCase()))];
+            if (currencies.length > 1) {
+                logger.warn(`Skipping discount code ${code.name} - it is a fixed amount on products in different currencies (${currencies.join(', ')}); recreate it manually in Dodo Payments`);
+                continue;
+            }
+            const flat = flatDiscount(code.amount_cents, currencies[0]);
+            if (!flat) {
+                logger.warn(`Skipping discount code ${code.name} - it gives no discount (${code.amount_cents ?? 0} cents off)`);
+                continue;
+            }
+            value = flat;
         }
 
         // Universal codes apply to every product; others are restricted to the Dodo products made from their Gumroad products
@@ -509,9 +524,7 @@ async function migrateDiscounts(
         toCreate.push({
             code: code.name,
             name: code.name,
-            type: 'percentage',
-            // Dodo expects basis points: 15% -> 1500
-            amount: Math.round(code.percent_off * 100),
+            ...value,
             usage_limit: code.max_purchase_count || null,
             starts_at: code.valid_at,
             expires_at: code.expires_at,
@@ -531,7 +544,7 @@ async function migrateDiscounts(
     logger.log('\nThese are the discount codes to be migrated:');
     toCreate.forEach((discount, index) => {
         const scope = discount.restricted_to ? `${discount.restricted_to.length} product(s)` : 'all products';
-        logger.log(`${index + 1}. ${discount.code} - ${discount.amount / 100}% off (${scope})`);
+        logger.log(`${index + 1}. ${discount.code} - ${describeDiscountValue(discount)}${discount.type === 'flat' ? '' : ' off'} (${scope})`);
     });
 
     if (!await confirm('Proceed to create these discount codes in Dodo Payments?')) {

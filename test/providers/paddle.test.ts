@@ -418,11 +418,11 @@ describe('paddle provider (mocked contract)', () => {
             expect(discountBody('NODESC')).toMatchObject({ name: 'NODESC', usage_limit: null, expires_at: null });
         });
 
-        test('skips flat discounts, other types, inactive, expired, code-less and out-of-range discounts', async () => {
+        test('skips per-seat and unknown types, inactive, expired, code-less and out-of-range discounts', async () => {
             createPaddleFake({
                 discounts: [
                     discount('OK'),
-                    discount('FLAT5', { type: 'flat', amount: '500' }),
+                    discount('NOCURRENCY', { type: 'flat', amount: '500' }),
                     discount('SEAT5', { type: 'flat_per_seat', amount: '500' }),
                     discount('ARCHIVED', { status: 'archived' }),
                     discount('OLD', { expires_at: PAST }),
@@ -436,7 +436,7 @@ describe('paddle provider (mocked contract)', () => {
 
             expect(result.exitCodes).toEqual([0]);
             expect(posted('/discounts').map((b) => b.code)).toEqual(['OK']);
-            expect(result.output).toContain('Skipping flat-amount discount "FLAT5" - Dodo Payments only supports percentage discounts');
+            expect(result.output).toContain('Skipping flat-amount discount "NOCURRENCY" - invalid amount "500" or missing currency');
             expect(result.output).toContain('Skipping discount "SEAT5" - unsupported type: flat_per_seat');
             expect(result.output).toContain('Skipping inactive discount: ARCHIVED');
             expect(result.output).toContain('Skipping expired discount: OLD');
@@ -445,14 +445,15 @@ describe('paddle provider (mocked contract)', () => {
             expect(result.output).toContain('Invalid discount amount "ten"');
         });
 
-        test('a run with only flat discounts creates nothing and exits 0', async () => {
-            createPaddleFake({ discounts: [discount('FLAT5', { type: 'flat', amount: '500' })] });
+        test('a flat discount becomes a Dodo flat discount in its currency', async () => {
+            createPaddleFake({ discounts: [discount('FLAT5', { type: 'flat', amount: '500', currency_code: 'EUR' })] });
 
             const result = await run(argv('discounts'));
 
             expect(result.exitCodes).toEqual([0]);
-            expect(dodo.discounts).toHaveLength(0);
-            expect(result.output).toContain('No compatible discounts found to migrate.');
+            const d = dodo.discounts.find((x) => x.code === 'FLAT5') as any;
+            expect([d?.type, d?.amount, d?.currency_options]).toEqual(['flat', 500, [{ currency: 'EUR', max_amount_possible: 500, minimum_subtotal: 0, is_default: true }]]);
+            expect(result.output).toContain('EUR 5.00 off');
         });
     });
 

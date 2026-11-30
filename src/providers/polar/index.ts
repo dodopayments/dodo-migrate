@@ -3,7 +3,7 @@ import DodoPayments from 'dodopayments';
 import { select, checkbox, password } from '@inquirer/prompts';
 import { logger } from '../../utils/logger';
 import { getDodoCredentials, setupDodoClient, selectDodoBrand, mapMigratedProducts, listDiscountCodes, mapCustomersByEmail } from '../../utils/dodo';
-import { delay, monthsToCycles, retryWithBackoff, trialPeriodDays, type LicenseKeyToMigrate, type PlanInterval } from '../../utils/common';
+import { delay, describeDiscountValue, flatDiscount, monthsToCycles, retryWithBackoff, trialPeriodDays, type FlatCurrencyOption, type LicenseKeyToMigrate, type PlanInterval } from '../../utils/common';
 import { Product } from '@polar-sh/sdk/models/components/product.js';
 
 export default {
@@ -642,9 +642,9 @@ async function migrateDiscounts(polar: Polar, client: DodoPayments, organization
             }
 
             // Determine discount type and value
-            // NOTE: Dodo Payments currently only supports percentage discounts
-            let discountType: 'percentage';
+            let discountType: 'percentage' | 'flat';
             let discountValue: number;
+            let currencyOptions: FlatCurrencyOption[] | undefined;
 
             if (discount.type === 'percentage') {
                 discountType = 'percentage';
@@ -652,10 +652,16 @@ async function migrateDiscounts(polar: Polar, client: DodoPayments, organization
                 const basisPoints = 'basisPoints' in discount ? discount.basisPoints : 0;
                 discountValue = basisPoints; // Keep as basis points
             } else if (discount.type === 'fixed') {
-                // Dodo Payments API currently only supports percentage discounts
-                // Fixed-amount discounts cannot be migrated
-                logger.warn(`Skipping fixed-amount discount "${discount.code}" - Dodo Payments only supports percentage discounts`);
-                continue;
+                // A fixed amount off becomes a Dodo flat discount: the deduction (in the currency's smallest unit, like
+                // Polar's amount) goes in currency_options, with the discount's currency as the default row
+                const flat = flatDiscount(discount.amount, discount.currency);
+                if (!flat) {
+                    logger.warn(`Skipping fixed-amount discount "${discount.code}" - missing amount or currency`);
+                    continue;
+                }
+                discountType = flat.type;
+                discountValue = flat.amount;
+                currencyOptions = flat.currency_options;
             } else {
                 logger.warn(`Skipping discount "${discount.code}" - unsupported type: ${discount.type}`);
                 continue;
@@ -676,7 +682,8 @@ async function migrateDiscounts(polar: Polar, client: DodoPayments, organization
                 expires_at: expiresAt,
                 restricted_to: restrictedTo,
                 subscription_cycles: subscriptionCycles,
-                brand_id: brand_id
+                brand_id: brand_id,
+                ...(currencyOptions ? { currency_options: currencyOptions } : {})
             };
             if (cycleWarning) cycleWarnings.set(discount.code, cycleWarning);
 
@@ -697,8 +704,8 @@ async function migrateDiscounts(polar: Polar, client: DodoPayments, organization
         logger.log('=====================================');
 
         discountsToMigrate.forEach((discount, index) => {
-            // Display percentage value (discount.amount is already in basis points from conversion)
-            const value = `${(discount.amount / 100).toFixed(0)}%`;
+            // Percentage amounts are basis points; flat amounts are in the currency's smallest unit
+            const value = describeDiscountValue(discount);
 
             const usageLimit = discount.usage_limit
                 ? `${discount.usage_limit} uses`

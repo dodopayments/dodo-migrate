@@ -1,4 +1,5 @@
 import { logger } from './logger';
+import type { Currency } from 'dodopayments/resources/misc';
 
 export const delay = (ms: number) => new Promise(resolve => setTimeout(resolve, ms));
 
@@ -62,6 +63,48 @@ export function trialPeriodDays(interval: string | null | undefined, count: numb
     const daysPerInterval = interval ? DAYS_PER_TRIAL_INTERVAL[interval] : undefined;
     if (!daysPerInterval || typeof count !== 'number' || !Number.isInteger(count) || count <= 0) return null;
     return count * daysPerInterval;
+}
+
+export interface FlatCurrencyOption {
+    /** Uppercase ISO code (Dodo's Currency type; an unsupported code is rejected by the API when the discount is created) */
+    currency: Currency;
+    is_default?: boolean;
+    /** The deduction, in the currency's smallest unit */
+    max_amount_possible: number;
+}
+
+/**
+ * Dodo Payments fields for a fixed amount off. Dodo calls these `flat` discounts: `amount` must be at least 1 and the
+ * deduction itself goes in `currency_options` (in the currency's smallest unit), with exactly one default row.
+ * `amount` and `others[].amount` are in the smallest unit too (500 = 5.00). Returns null when the amount or currency is
+ * missing or invalid, so callers can skip the discount with a warning.
+ */
+export function flatDiscount(
+    amount: number | null | undefined,
+    currency: string | null | undefined,
+    others: { currency: string; amount: number | null | undefined }[] = []
+): { type: 'flat'; amount: number; currency_options: FlatCurrencyOption[] } | null {
+    if (typeof amount !== 'number' || !Number.isInteger(amount) || amount <= 0 || !currency) return null;
+    const defaultCurrency = currency.toUpperCase() as Currency;
+    const rows: FlatCurrencyOption[] = [{ currency: defaultCurrency, is_default: true, max_amount_possible: amount }];
+    for (const other of others) {
+        const code = other.currency.toUpperCase() as Currency;
+        if (code === defaultCurrency || typeof other.amount !== 'number' || !Number.isInteger(other.amount) || other.amount <= 0) continue;
+        if (rows.some((row) => row.currency === code)) continue;
+        rows.push({ currency: code, max_amount_possible: other.amount });
+    }
+    return { type: 'flat', amount, currency_options: rows };
+}
+
+/** A discount's value for previews: "20%" for percentage discounts, "USD 5.00 off" (or "USD 5.00 / EUR 4.50 off") for flat ones. */
+export function describeDiscountValue(discount: Record<string, any>): string {
+    if (discount.type === 'flat') {
+        const rows: FlatCurrencyOption[] = discount.currency_options ?? [];
+        return rows.length > 0
+            ? `${rows.map((row) => `${row.currency} ${(row.max_amount_possible / 100).toFixed(2)}`).join(' / ')} off`
+            : 'fixed amount off';
+    }
+    return `${Number((discount.amount / 100).toFixed(2))}%`;
 }
 
 /** Billing interval of a source plan, as far as converting discount durations is concerned */

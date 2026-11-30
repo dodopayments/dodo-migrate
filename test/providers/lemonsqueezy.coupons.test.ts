@@ -74,7 +74,7 @@ describe('lemonsqueezy coupons: limited to products (PR #52)', () => {
 });
 
 describe('lemonsqueezy coupons: amounts, durations and pagination', () => {
-    test('percent coupons become basis points; fixed-amount coupons are skipped with a warning', async () => {
+    test('percent coupons become basis points; fixed-amount coupons become flat discounts in the store currency', async () => {
         const { result } = run({
             discounts: [
                 discount(1, { code: 'PCT25', amount: 25, duration: 'once', is_limited_redemptions: true, max_redemptions: 5 }),
@@ -87,14 +87,26 @@ describe('lemonsqueezy coupons: amounts, durations and pagination', () => {
 
         expect(dodo.discounts.map((d) => [d.code, d.type, d.amount, d.subscription_cycles, d.usage_limit])).toEqual([
             ['PCT25', 'percentage', 2500, 1, 5],
-            ['FOREVER', 'percentage', 1000, null, null]
+            ['FOREVER', 'percentage', 1000, null, null],
+            ['FIXED5', 'flat', 500, 1, null]
         ]);
-        expect(output).toContain('Skipping fixed amount discount "Five dollars" (FIXED5)');
+        expect(dodo.discounts.find((d) => d.code === 'FIXED5')?.currency_options).toEqual([
+            { currency: 'USD', max_amount_possible: 500, minimum_subtotal: 0, is_default: true }
+        ]);
+        expect(output).toContain('USD 5.00 off');
+    }, LS_TIMEOUT);
+
+    test('a fixed-amount coupon whose store currency cannot be read is skipped with a warning', async () => {
+        const { result } = run({ discounts: [discount(5, { name: 'Unknown store', code: 'NOSTORE', amount_type: 'fixed', amount: 500, store_id: 999 })] }, 'coupons');
+        const { output } = await result;
+
+        expect(dodo.discounts).toHaveLength(0);
+        expect(output).toContain(`Skipping fixed amount discount "Unknown store" (NOSTORE) - could not read its amount or its store's currency`);
     }, LS_TIMEOUT);
 
     test('discounts are read page by page until meta.page.lastPage', async () => {
-        const fixed = Array.from({ length: 100 }, (_, i) => discount(100 + i, { amount_type: 'fixed' }));
-        const { fake, result } = run({ discounts: [...fixed, discount(999, { code: 'LASTPAGE' })] }, 'coupons');
+        const drafts = Array.from({ length: 100 }, (_, i) => discount(100 + i, { status: 'draft' }));
+        const { fake, result } = run({ discounts: [...drafts, discount(999, { code: 'LASTPAGE' })] }, 'coupons');
         const { output } = await result;
 
         const pages = fake.calls.filter((call) => call.path === '/v1/discounts').map((call) => call.query['page[number]']);

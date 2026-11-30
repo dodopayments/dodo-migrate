@@ -43,6 +43,13 @@ export function routeDiscounts(dodo: FakeDodo, method: string, id: string | unde
                 starts_at: body.starts_at ?? null,
                 restricted_to: body.restricted_to ?? [],
                 subscription_cycles: body.subscription_cycles ?? null,
+                // Same shape the live API returns: every row gets minimum_subtotal and is_default
+                currency_options: (body.currency_options ?? []).map((o: any) => ({
+                    currency: o.currency,
+                    max_amount_possible: o.max_amount_possible ?? null,
+                    minimum_subtotal: o.minimum_subtotal ?? 0,
+                    is_default: o.is_default ?? false
+                })),
                 metadata: body.metadata ?? {},
                 customer_eligibility: 'any',
                 preserve_on_plan_change: false,
