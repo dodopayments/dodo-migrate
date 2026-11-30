@@ -2,7 +2,7 @@ import Stripe from 'stripe';
 import DodoPayments from 'dodopayments';
 import { input, select, checkbox } from '@inquirer/prompts';
 import { logger } from '../../utils/logger';
-import { delay, monthsToCycles, retryWithBackoff, type PlanInterval } from '../../utils/common';
+import { delay, describeDiscountValue, flatDiscount, monthsToCycles, retryWithBackoff, type PlanInterval } from '../../utils/common';
 import { getDodoCredentials, setupDodoClient, selectDodoBrand } from '../../utils/dodo';
 import type { CustomerCreateParams } from 'dodopayments/resources/customers';
 import type { Price, ProductListResponse } from 'dodopayments/resources/products';
@@ -545,22 +545,19 @@ async function migrateCoupons(stripe: Stripe, client: DodoPayments, brand_id: st
                     type: 'percentage',
                     amount: Math.round(coupon.percent_off * 100) // 15 -> 1500; rounded so 19.9 -> 1990, not 1989.999...
                 });
-            } else if (coupon.amount_off && coupon.currency) {
-                // A fixed amount off becomes a Dodo flat discount. The deduction goes in currency_options (in the
-                // currency's smallest unit, like Stripe's amount_off): the coupon's currency is the default row, and any
-                // other currencies the coupon defines get their own row.
-                const currencyOptions = [
-                    { currency: coupon.currency.toUpperCase(), is_default: true, max_amount_possible: coupon.amount_off },
-                    ...Object.entries(coupon.currency_options ?? {})
-                        .filter(([currency, option]) => currency !== coupon.currency && option?.amount_off)
-                        .map(([currency, option]) => ({ currency: currency.toUpperCase(), max_amount_possible: option.amount_off }))
-                ];
-                CouponsToMigrate.push({
-                    ...common,
-                    type: 'flat',
-                    amount: coupon.amount_off,
-                    currency_options: currencyOptions
-                });
+            } else if (coupon.amount_off) {
+                // A fixed amount off becomes a Dodo flat discount (amounts in the currency's smallest unit, like Stripe's
+                // amount_off): the coupon's currency is the default row, and each other currency it defines gets a row.
+                const flat = flatDiscount(
+                    coupon.amount_off,
+                    coupon.currency,
+                    Object.entries(coupon.currency_options ?? {}).map(([currency, option]) => ({ currency, amount: option?.amount_off }))
+                );
+                if (!flat) {
+                    logger.warn(`Skipping coupon ${coupon.id} - fixed amount without a valid currency`);
+                    continue;
+                }
+                CouponsToMigrate.push({ ...common, ...flat });
             } else {
                 logger.warn(`Skipping coupon ${coupon.id} - no discount value found`);
                 continue;
@@ -578,9 +575,7 @@ async function migrateCoupons(stripe: Stripe, client: DodoPayments, brand_id: st
 
         logger.log('\nThese are the coupons to be migrated:');
         CouponsToMigrate.forEach((coupon, index) => {
-            const value = coupon.type === 'flat'
-                ? coupon.currency_options.map((o: any) => `${o.currency} ${(o.max_amount_possible / 100).toFixed(2)}`).join(' / ') + ' off'
-                : `${coupon.amount / 100}% discount`;
+            const value = describeDiscountValue(coupon);
             const appliesTo = coupon.restricted_to ? `${coupon.restricted_to.length} product(s)` : 'all products';
             const duration = coupon.subscription_cycles ? `${coupon.subscription_cycles} billing period(s)` : 'every renewal';
             const warning = cycleWarnings.get(coupon.code);

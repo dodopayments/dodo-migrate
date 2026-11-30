@@ -2,7 +2,7 @@ import DodoPayments from 'dodopayments';
 import { select, checkbox, password } from '@inquirer/prompts';
 import { logger } from '../../utils/logger';
 import { getDodoCredentials, setupDodoClient, selectDodoBrand, mapMigratedProducts, listDiscountCodes, mapCustomersByEmail } from '../../utils/dodo';
-import { trialPeriodDays } from '../../utils/common';
+import { describeDiscountValue, flatDiscount, trialPeriodDays, type FlatCurrencyOption } from '../../utils/common';
 
 /**
  * Converts a Paddle price's trial_period ({ interval, frequency }) to days.
@@ -553,8 +553,9 @@ async function migrateDiscounts(apiKey: string, client: DodoPayments, brand_id: 
             }
 
             // Determine discount type and value
-            let discountType: 'percentage';
+            let discountType: 'percentage' | 'flat';
             let discountValue: number;
+            let currencyOptions: FlatCurrencyOption[] | undefined;
 
             if (discount.type === 'percentage') {
                 discountType = 'percentage';
@@ -570,9 +571,16 @@ async function migrateDiscounts(apiKey: string, client: DodoPayments, brand_id: 
 
                 discountValue = Math.round(parsedAmount * 100);
             } else if (discount.type === 'flat') {
-                // Dodo Payments API currently only supports percentage discounts
-                logger.warn(`Skipping flat-amount discount "${discount.code}" - Dodo Payments only supports percentage discounts`);
-                continue;
+                // Paddle stores a flat amount as a string in the currency's smallest unit ("500" = 5.00), with currency_code.
+                // It becomes a Dodo flat discount in that currency.
+                const flat = flatDiscount(Number(discount.amount), discount.currency_code);
+                if (!flat) {
+                    logger.warn(`Skipping flat-amount discount "${discount.code}" - invalid amount "${discount.amount}" or missing currency`);
+                    continue;
+                }
+                discountType = flat.type;
+                discountValue = flat.amount;
+                currencyOptions = flat.currency_options;
             } else {
                 logger.warn(`Skipping discount "${discount.code}" - unsupported type: ${discount.type}`);
                 continue;
@@ -615,7 +623,8 @@ async function migrateDiscounts(apiKey: string, client: DodoPayments, brand_id: 
                 expires_at: expiresAt,
                 restricted_to: restrictedTo,
                 subscription_cycles: subscriptionCycles,
-                brand_id: brand_id
+                brand_id: brand_id,
+                ...(currencyOptions ? { currency_options: currencyOptions } : {})
             };
 
             discountsToMigrate.push(transformedDiscount);
@@ -635,7 +644,7 @@ async function migrateDiscounts(apiKey: string, client: DodoPayments, brand_id: 
         logger.log('=====================================');
 
         discountsToMigrate.forEach((discount, index) => {
-            const value = `${(discount.amount / 100).toFixed(0)}%`;
+            const value = describeDiscountValue(discount);
 
             const usageLimit = discount.usage_limit
                 ? `${discount.usage_limit} uses`

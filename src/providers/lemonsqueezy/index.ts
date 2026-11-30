@@ -1,7 +1,7 @@
 import { listProducts, lemonSqueezySetup, getStore, Store, listDiscounts, getDiscount, listCustomers, listLicenseKeys, listVariants, listPrices } from '@lemonsqueezy/lemonsqueezy.js';
 import { input, select, checkbox } from '@inquirer/prompts';
 import { logger } from '../../utils/logger';
-import { delay, monthsToCycles, type LicenseKeyToMigrate, type PlanInterval } from '../../utils/common';
+import { delay, describeDiscountValue, flatDiscount, monthsToCycles, type FlatCurrencyOption, type LicenseKeyToMigrate, type PlanInterval } from '../../utils/common';
 import { getDodoCredentials, setupDodoClient, selectDodoBrand, listDiscountCodes } from '../../utils/dodo';
 import { ProductCreateParams } from 'dodopayments/resources';
 import { Product } from 'dodopayments/resources.js';
@@ -607,10 +607,35 @@ export default {
             // Intervals of every migrated subscription variant, for repeating discounts that are not limited to products (read once, when first needed)
             let allPlanIntervals: PlanInterval[] | null = null;
 
+            // A fixed-amount discount is in its store's currency, which only the store has; read once per store
+            const storeCurrencies = new Map<string, string | null>();
+            const storeCurrency = async (storeId: unknown): Promise<string | null> => {
+                const key = String(storeId);
+                if (!storeCurrencies.has(key)) {
+                    const store = await getStore(key);
+                    storeCurrencies.set(key, store.error ? null : (store.data?.data.attributes.currency ?? null));
+                }
+                return storeCurrencies.get(key) ?? null;
+            };
+
             // Process each discount
             for (let discount of validDiscounts) {
-                // Only process percentage discounts - Dodo Payments SDK doesn't support fixed amount discounts
-                if (discount.attributes.amount_type === 'percent') {
+                const amountType = discount.attributes.amount_type;
+                if (amountType === 'percent' || amountType === 'fixed') {
+                    // Percentages become basis points (* 100). A fixed amount (in cents) becomes a Dodo flat discount in the
+                    // store's currency.
+                    let value: { type: 'percentage' | 'flat'; amount: number; currency_options?: FlatCurrencyOption[] };
+                    if (amountType === 'percent') {
+                        value = { type: 'percentage', amount: discount.attributes.amount * 100 };
+                    } else {
+                        const flat = flatDiscount(discount.attributes.amount, await storeCurrency(discount.attributes.store_id));
+                        if (!flat) {
+                            logger.warn(`Skipping fixed amount discount "${discount.attributes.name}" (${discount.attributes.code}) - could not read its amount or its store's currency`);
+                            continue;
+                        }
+                        value = flat;
+                    }
+
                     const lsDuration = discount.attributes.duration;
                     const durationMonths = discount.attributes.duration_in_months;
                     if (lsDuration === 'repeating' && (typeof durationMonths !== 'number' || durationMonths <= 0)) {
@@ -652,9 +677,7 @@ export default {
                     const discountData = {
                         name: discount.attributes.name,
                         code: discount.attributes.code,
-                        type: 'percentage',
-                        // * 100 to normalize the percentage value for Dodo Payments sdk
-                        amount: discount.attributes.amount * 100,
+                        ...value,
                         usage_limit: discount.attributes.is_limited_redemptions ? discount.attributes.max_redemptions : null,
                         expires_at: discount.attributes.expires_at,
                         brand_id: brand_id,
@@ -664,16 +687,14 @@ export default {
 
                     Coupons.push({ data: discountData, warning: cyclesWarning });
                 } else {
-                    // Show warning for fixed amount discounts that cannot be migrated
-                    logger.warn(`Skipping fixed amount discount "${discount.attributes.name}" (${discount.attributes.code}) - Dodo Payments SDK doesn't support non-percentage discounts`);
+                    logger.warn(`Skipping discount "${discount.attributes.name}" (${discount.attributes.code}) - unsupported amount type "${amountType}"`);
                 }
             }
 
             if (Coupons.length > 0) {
                 logger.log('\nThese are the coupons to be migrated:');
                 Coupons.forEach((coupon, index) => {
-                    // / 100 to normalize the percentage value for display
-                    const value = `${coupon.data.amount / 100}%`;
+                    const value = describeDiscountValue(coupon.data);
                     const expiry = coupon.data.expires_at ? ` (expires: ${new Date(coupon.data.expires_at).toLocaleDateString()})` : '';
                     const usage = coupon.data.usage_limit ? ` (max uses: ${coupon.data.usage_limit})` : '';
                     const scope = coupon.data.restricted_to ? ` (limited to ${coupon.data.restricted_to.length} product(s))` : '';

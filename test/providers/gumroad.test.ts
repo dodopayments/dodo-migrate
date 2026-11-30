@@ -400,7 +400,7 @@ describe('gumroad: offer codes', () => {
         expect(dodo.discounts[0].restricted_to).toHaveLength(3);
     }, TIMEOUT);
 
-    test('a fixed-amount code is skipped with a warning', async () => {
+    test('a fixed-amount code becomes a flat discount in its product\'s currency', async () => {
         gumroad({
             products: catalog(),
             offerCodes: { gum_ebook: [{ id: 'oc_cents', name: '1OFF', amount_cents: 100, max_purchase_count: null, universal: false, valid_at: null, expires_at: null }] }
@@ -408,8 +408,25 @@ describe('gumroad: offer codes', () => {
 
         const result = await run('products,discounts');
 
-        expect(dodo.discounts).toHaveLength(0);
-        expect(result.output).toContain('[WARNING] Skipping discount code 1OFF - fixed amount codes are not migrated yet');
+        const d = dodo.discounts.find((x) => x.code === '1OFF') as any;
+        expect([d?.type, d?.amount, d?.currency_options]).toEqual(['flat', 100, [{ currency: 'USD', max_amount_possible: 100, minimum_subtotal: 0, is_default: true }]]);
+        expect(d?.restricted_to?.length).toBe(1);
+        expect(result.output).toContain('USD 1.00 off');
+    }, TIMEOUT);
+
+    test('a fixed-amount code on products in different currencies is skipped with a warning', async () => {
+        gumroad({
+            products: [product('gum_usd'), product('gum_eur', { currency: 'eur', price: 900 })],
+            offerCodes: {
+                gum_usd: [{ id: 'oc_mixed', name: 'MIXED', amount_cents: 100, max_purchase_count: null, universal: true, valid_at: null, expires_at: null }],
+                gum_eur: [{ id: 'oc_mixed', name: 'MIXED', amount_cents: 100, max_purchase_count: null, universal: true, valid_at: null, expires_at: null }]
+            }
+        });
+
+        const result = await run('products,discounts');
+
+        expect(dodo.discounts.find((x) => x.code === 'MIXED')).toBeUndefined();
+        expect(result.output).toContain('products in different currencies (USD, EUR)');
     }, TIMEOUT);
 
     test('expired and 0% codes are skipped', async () => {

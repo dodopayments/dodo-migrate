@@ -55,9 +55,9 @@ dodo-migrate gumroad \
 - Tax category is set to `digital_products`
 
 **Discount codes:**
-- Percentage codes, with their usage limit, start date, and expiry date
+- Percentage codes, and fixed amount codes (in the currency of their products), with their usage limit, start date, and expiry date
 - Codes for specific products are restricted to the Dodo Payments products made from those products. Universal codes apply to all products.
-- Expired codes, 0% codes, and fixed amount codes are skipped with a warning
+- Expired codes, 0% codes, and fixed amount codes on products in different currencies are skipped with a warning
 
 **Customers:**
 - Every unique buyer email from your Gumroad sales, with the buyer's name when Gumroad has one
@@ -80,7 +80,6 @@ Re-running is safe. Anything an earlier run already created is detected and skip
 #### Limitations:
 - Active subscriptions and payment history are not migrated. Buyers of memberships need to subscribe again in Dodo Payments.
 - Only the first variant category of a product is migrated
-- Fixed amount discount codes are not migrated yet
 
 #### Prerequisites:
 

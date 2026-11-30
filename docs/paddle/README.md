@@ -63,7 +63,7 @@ dodo-migrate paddle --migrate-types=customers,products
 
 **Discounts:**
 - Discount names and codes
-- Percentage discounts (flat amount discounts are skipped)
+- Percentage discounts, and flat amount discounts as Dodo Payments flat discounts in their `currency_code` (per-seat flat discounts are skipped)
 - Usage limits and expiration dates
 - Product restrictions: a discount restricted to specific Paddle products or prices only applies to the Dodo Payments products migrated from them. Restricted discounts whose products have not been migrated yet are skipped with a warning, so migrate products first.
 - Duration on subscriptions: discounts that don't recur apply to the first billing period only, and `maximum_recurring_intervals` becomes the number of billing periods
@@ -126,7 +126,7 @@ dodo-migrate paddle --migrate-types=customers,products
 
 #### Paddle API Limitations:
 
-- **Flat amount discounts**: Paddle supports both percentage and flat amount discounts, but Dodo Payments currently only supports percentage discounts. Flat amount discounts will be skipped during migration.
+- **Per-seat flat discounts** (`flat_per_seat`) are skipped, because Dodo Payments has no per-seat discount. Plain flat discounts are migrated.
 - **Product variants**: If a Paddle product has multiple price variants, each variant will be migrated as a separate product in Dodo Payments.
 - **Billing intervals**: Only monthly and yearly billing intervals are supported. Other intervals (weekly, daily) will be skipped.
 - **Tax handling**: The migration checks Paddle's `tax_mode` field to determine tax inclusion. Products with `tax_mode: "internal"` are marked as tax-inclusive, while products with `tax_mode: "external"` are tax-exclusive. Only tax-inclusive products include the `tax_inclusive` field in Dodo Payments.
@@ -143,6 +143,7 @@ dodo-migrate paddle --migrate-types=customers,products
 
 **Discounts:**
 - Paddle `type: "percentage"` → Dodo `type: "percentage"`
+- Paddle `type: "flat"` (amount in the currency's smallest unit, e.g. "500" = 5.00) → Dodo `type: "flat"` with that deduction in `currency_options`
 - Paddle percentage ("15" for 15%) → Dodo basis points (1500 for 15%)
 - Note: Paddle stores percentage discounts as numeric strings representing whole percentages (e.g., "15" for 15%), not fractional values
 

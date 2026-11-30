@@ -94,7 +94,7 @@ Add `--polar-server=sandbox` to read from the [Polar sandbox](https://sandbox.po
 
 **What's Migrated:**
 - Discount codes
-- Percentage discounts
+- Percentage discounts, and fixed amount discounts as flat discounts
 - Usage limits (max redemptions)
 - Expiration dates
 - Discount names

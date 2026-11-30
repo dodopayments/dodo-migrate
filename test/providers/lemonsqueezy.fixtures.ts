@@ -49,7 +49,7 @@ export function discount(id: number, attributes: Record<string, unknown> = {}): 
     return {
         id: String(id),
         attributes: {
-            name: `Discount ${id}`, code: `LS${id}`, status: 'published', amount_type: 'percent', amount: 10, duration: 'once',
+            store_id: 1, name: `Discount ${id}`, code: `LS${id}`, status: 'published', amount_type: 'percent', amount: 10, duration: 'once',
             duration_in_months: 1, is_limited_to_products: false, is_limited_redemptions: false, max_redemptions: 0, expires_at: null,
             ...attributes
         }
