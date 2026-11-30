@@ -23,18 +23,23 @@ function page<T>(items: T[], pageKey: string | null, pageSize: number | undefine
     return end < items.length ? { items: items.slice(start, end), next_page_key: String(end) } : { items: items.slice(start) };
 }
 
+/** Gumroad answers both `next_page_key` and a path-relative `next_page_url` when another page follows. */
+function nextPage(path: string, key: string | undefined): { next_page_key?: string; next_page_url?: string } {
+    return key ? { next_page_key: key, next_page_url: `${path}?page_key=${encodeURIComponent(key)}` } : {};
+}
+
 export function createGumroadFake(data: Partial<GumroadFakeData> = {}, pageSize?: number): RouteTable & { data: GumroadFakeData } {
     const full: GumroadFakeData = { user: { name: 'Fake seller', email: 'seller@example.com' }, products: [], offerCodes: {}, sales: [], ...data };
     const table = new RouteTable(GUMROAD_ORIGIN)
         .on('GET', '/v2/user', () => ({ body: { success: true, user: full.user } }))
         .on('GET', '/v2/products', ({ url }) => {
             const { items, next_page_key } = page(full.products, url.searchParams.get('page_key'), pageSize);
-            return { body: { success: true, products: items, ...(next_page_key ? { next_page_key } : {}) } };
+            return { body: { success: true, products: items, ...nextPage('/v2/products', next_page_key) } };
         })
         .on('GET', '/v2/products/:id/offer_codes', ({ params }) => ({ body: { success: true, offer_codes: full.offerCodes[params.id] ?? [] } }))
         .on('GET', '/v2/sales', ({ url }) => {
             const { items, next_page_key } = page(full.sales, url.searchParams.get('page_key'), pageSize);
-            return { body: { success: true, sales: items, ...(next_page_key ? { next_page_key } : {}) } };
+            return { body: { success: true, sales: items, ...nextPage('/v2/sales', next_page_key) } };
         });
     return Object.assign(table.install(), { data: full });
 }
