@@ -143,7 +143,7 @@ describe('creem', () => {
     });
 
     describe('environment', () => {
-        const reachedHosts = () => new Set(requestLog.filter((r) => r.url.includes('creem.io')).map((r) => new URL(r.url).origin));
+        const reachedHosts = () => new Set(requestLog.filter((r) => new URL(r.url).hostname.endsWith('.creem.io')).map((r) => new URL(r.url).origin));
 
         test('a creem_test_ key reads from the test API', async () => {
             createCreemFake({ customers: [buyer] }, 'test');
