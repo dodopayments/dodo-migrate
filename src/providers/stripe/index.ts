@@ -598,7 +598,8 @@ async function migrateCustomers(stripe: Stripe, client: DodoPayments, brand_id: 
 
             CustomersToMigrate.push({
                 email: customer.email!.trim(),
-                name: customer.name || '',
+                // Dodo Payments requires a name, so a customer without one falls back to their email
+                name: customer.name || customer.email!.trim(),
                 phone_number: phoneNumber,
                 metadata: {
                     stripe_customer_id: customer.id,

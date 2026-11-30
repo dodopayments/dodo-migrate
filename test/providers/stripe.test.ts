@@ -494,6 +494,14 @@ describe('stripe', () => {
             ]);
         });
 
+        test('a customer without a name is created with the email as the name, as Dodo Payments requires a name', async () => {
+            stripeFake.reset({ customers: [customer('cus_1', ' anon@example.com ', { name: null })] });
+
+            await migrate(dodo, 'customers');
+
+            expect(dodo.customers.map((c) => [c.email, c.name])).toEqual([['anon@example.com', 'anon@example.com']]);
+        });
+
         test('still creates a customer whose phone number is not in international format, without the phone number', async () => {
             stripeFake.reset({ customers: [customer('cus_1', 'buyer@example.com', { phone: '555-0123' })] });
 
