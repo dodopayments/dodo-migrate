@@ -1,0 +1,101 @@
+/**
+ * Stripe (test mode) -> Dodo. Seeds RUN-tagged products (monthly, yearly, one-time), two percentage coupons and a customer.
+ * Stripe coupons carry no subscription duration or product restriction into Dodo by design of the provider, so those two
+ * fields are reported as findings rather than failures.
+ */
+import Stripe from 'stripe';
+import { RUN, providerKey, runEmail } from './env';
+import { providerE2E } from './suite';
+import { byText, checkDiscount, checkOneTime, checkRecurring } from './checks';
+
+type Seed = {
+    productIds: string[];
+    priceIds: string[];
+    yearlyProductId: string;
+    couponOnce: string;
+    couponRepeating: string;
+    customerId: string;
+    customerEmail: string;
+};
+
+const stripe = () => new Stripe(providerKey('stripe'));
+
+async function seed(into: Partial<Seed>): Promise<void> {
+    const s = stripe();
+    into.productIds = [];
+    into.priceIds = [];
+    const make = async (name: string, amount: number, interval?: 'month' | 'year') => {
+        const product = await s.products.create({ name, description: `dodo-migrate E2E ${RUN}` });
+        into.productIds!.push(product.id);
+        const price = await s.prices.create({
+            product: product.id,
+            currency: 'usd',
+            unit_amount: amount,
+            ...(interval ? { recurring: { interval } } : {}),
+        });
+        into.priceIds!.push(price.id);
+        return product.id;
+    };
+    await make(`${RUN} Stripe monthly`, 900, 'month');
+    into.yearlyProductId = await make(`${RUN} Stripe yearly`, 9000, 'year');
+    await make(`${RUN} Stripe ebook`, 500);
+    into.couponOnce = (await s.coupons.create({ id: `${RUN}S20`, name: `${RUN} 20% once`, percent_off: 20, duration: 'once' })).id;
+    into.couponRepeating = (await s.coupons.create({
+        id: `${RUN}S15R3`,
+        name: `${RUN} 15% 3 months yearly`,
+        percent_off: 15,
+        duration: 'repeating',
+        duration_in_months: 3,
+        max_redemptions: 10,
+        applies_to: { products: [into.yearlyProductId] },
+    })).id;
+    into.customerEmail = runEmail('stripe');
+    into.customerId = (await s.customers.create({ email: into.customerEmail, name: `${RUN} Stripe Customer` })).id;
+}
+
+async function cleanupStripe(seed: Partial<Seed>): Promise<string[]> {
+    const s = stripe();
+    const errors: string[] = [];
+    const attempt = async (label: string, fn: () => Promise<unknown>) => {
+        try {
+            await fn();
+        } catch (error: any) {
+            errors.push(`${label}: ${error?.message}`);
+        }
+    };
+    for (const id of seed.priceIds ?? []) await attempt(`deactivate price ${id}`, () => s.prices.update(id, { active: false }));
+    for (const id of seed.productIds ?? []) await attempt(`deactivate product ${id}`, () => s.products.update(id, { active: false }));
+    for (const id of [seed.couponOnce, seed.couponRepeating]) if (id) await attempt(`delete coupon ${id}`, () => s.coupons.del(id));
+    if (seed.customerId) await attempt(`delete customer ${seed.customerId}`, () => s.customers.del(seed.customerId));
+    return errors;
+}
+
+providerE2E<Seed>({
+    provider: 'stripe',
+    requiredFlags: ['provider-api-key', 'migrate-types'],
+    seed,
+    argv: () => ['--provider-api-key', providerKey('stripe'), '--migrate-types', 'products,coupons,customers'],
+    filter: (s) => ({
+        migratedFrom: 'stripe',
+        product: (p) => s.productIds.includes(String(p.metadata?.stripe_product_id)),
+        discount: (d) => d.code.toUpperCase().startsWith(RUN),
+        customer: (c) => c.email.toLowerCase() === s.customerEmail,
+    }),
+    verify: (s, snap, checks) => {
+        const name = (p: { name?: string | null }) => p.name;
+        checks.equal('products migrated', snap.products.length, 3);
+        checkRecurring(checks, 'monthly', byText(snap.products, name, 'Stripe monthly'), { price: 900, currency: 'USD', interval: 'Month' });
+        checkRecurring(checks, 'yearly', byText(snap.products, name, 'Stripe yearly'), { price: 9000, currency: 'USD', interval: 'Year' });
+        checkOneTime(checks, 'ebook', byText(snap.products, name, 'Stripe ebook'), { price: 500, currency: 'USD' });
+        const yearlyId = byText(snap.products, name, 'Stripe yearly')?.product_id ?? 'missing';
+        const code = (d: { code: string }) => d.code;
+        checkDiscount(checks, 'once coupon', byText(snap.discounts, code, s.couponOnce), {
+            amount: 2000, cycles: 1, restrictedTo: [], usageLimit: null, knownGaps: ['cycles'],
+        });
+        checkDiscount(checks, 'repeating coupon', byText(snap.discounts, code, s.couponRepeating), {
+            amount: 1500, cycles: 1, restrictedTo: [yearlyId], usageLimit: 10, knownGaps: ['cycles', 'restrictedTo'],
+        });
+        checks.equal('customer', snap.customers.map((c) => [c.email.toLowerCase(), c.name]), [[s.customerEmail, `${RUN} Stripe Customer`]]);
+    },
+    cleanupProvider: cleanupStripe,
+});
