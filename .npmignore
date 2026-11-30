@@ -10,3 +10,4 @@ src/test
 tsconfig.json
 .github
 .env*
+test
