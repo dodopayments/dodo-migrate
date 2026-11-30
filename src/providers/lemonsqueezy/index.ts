@@ -1,8 +1,8 @@
-import { listProducts, lemonSqueezySetup, getStore, Store, listDiscounts, listCustomers, listLicenseKeys, listVariants, listPrices } from '@lemonsqueezy/lemonsqueezy.js';
+import { listProducts, lemonSqueezySetup, getStore, Store, listDiscounts, getDiscount, listCustomers, listLicenseKeys, listVariants, listPrices } from '@lemonsqueezy/lemonsqueezy.js';
 import { input, select, checkbox } from '@inquirer/prompts';
 import { logger } from '../../utils/logger';
-import { delay, type LicenseKeyToMigrate } from '../../utils/common';
-import { getDodoCredentials, setupDodoClient, selectDodoBrand } from '../../utils/dodo';
+import { delay, monthsToCycles, type LicenseKeyToMigrate, type PlanInterval } from '../../utils/common';
+import { getDodoCredentials, setupDodoClient, selectDodoBrand, listDiscountCodes } from '../../utils/dodo';
 import { ProductCreateParams } from 'dodopayments/resources';
 import { Product } from 'dodopayments/resources.js';
 
@@ -151,6 +151,53 @@ async function fetchDodoCustomersByEmail(client: ReturnType<typeof setupDodoClie
     }
 
     return customersByEmail;
+}
+
+/** Billing interval of a Lemon Squeezy variant as far as monthsToCycles is concerned, or null for one-time variants */
+function variantPlanInterval(variant: { attributes: Record<string, any> }): PlanInterval | null {
+    const { is_subscription, interval, interval_count } = variant.attributes;
+    if (!is_subscription) return null;
+    if ((interval_count ?? 1) === 1 && (interval === 'month' || interval === 'year')) return interval;
+    return 'other';
+}
+
+/** Billing intervals of the subscription variants of every Lemon Squeezy product that has been migrated to Dodo Payments */
+async function migratedSubscriptionIntervals(migratedProducts: Map<string, { productId: string; name: string }>): Promise<PlanInterval[]> {
+    const variants = await fetchAllPages('variants', (page) => listVariants({ page }));
+    return variants
+        .filter((variant) => variant.attributes.status !== 'draft' && migratedProducts.has(String(variant.attributes.product_id)))
+        .map(variantPlanInterval)
+        .filter((interval): interval is PlanInterval => interval !== null);
+}
+
+/**
+ * Returns the Dodo Payments products a Lemon Squeezy discount that is limited to certain products applies to, and the
+ * billing intervals of the subscription variants it is limited to.
+ *
+ * Lemon Squeezy links such a discount to variants, and each variant belongs to a product. This provider creates one
+ * Dodo product per Lemon Squeezy product, so the discount is limited to the Dodo products of those variants' products.
+ * Returns null when the discount's variants cannot be read, so the caller never falls back to "all products".
+ */
+async function dodoProductsForLimitedDiscount(
+    discountId: string,
+    migratedProducts: Map<string, { productId: string; name: string }>
+): Promise<{ dodoProductIds: string[]; intervals: PlanInterval[] } | null> {
+    // 5 req/s = 200ms delay
+    await delay(200);
+    const response = await getDiscount(discountId, { include: ['variants'] });
+    if (response.error || !response.data) {
+        logger.error(`Failed to read the products of discount ${discountId} from Lemon Squeezy!`, response.error);
+        return null;
+    }
+
+    const included: any[] = (response.data as any).included ?? [];
+    const migratedVariants = included.filter((resource) => resource.type === 'variants' && migratedProducts.has(String(resource.attributes.product_id)));
+    const lsProductIds = new Set(migratedVariants.map((variant) => String(variant.attributes.product_id)));
+
+    return {
+        dodoProductIds: [...lsProductIds].map((lsProductId) => migratedProducts.get(lsProductId)!.productId),
+        intervals: migratedVariants.map(variantPlanInterval).filter((interval): interval is PlanInterval => interval !== null)
+    };
 }
 
 /**
@@ -336,9 +383,10 @@ export default {
         // Set up the Lemon Squeezy SDK
         lemonSqueezySetup({
             apiKey: PROVIDER_API_KEY,
+            // Only log here: every caller checks response.error itself and decides whether to skip or stop.
+            // Exiting here would abort the whole run on any single failed request (e.g. one unreadable coupon).
             onError: (error) => {
-                logger.error("Failed to set up Lemon Squeezy!", error.cause);
-                process.exit(1);
+                logger.error(`Lemon Squeezy request failed: ${error.message}`, error.cause);
             },
         });
 
@@ -354,7 +402,7 @@ export default {
         const StoresData: Record<string, Store> = {};
 
         const Products: { type: 'one_time_product' | 'subscription_product', data: ProductCreateParams, ls_product_id: string }[] = [];
-        const Coupons: { data: any }[] = [];
+        const Coupons: { data: any; warning?: string }[] = [];
 
         let completedProducts = false;
         let completedCoupons = false;
@@ -498,13 +546,20 @@ export default {
 
             // Ask the user for final confirmation before creating the products in Dodo Payments
             // Nothing to confirm when every product already exists in Dodo Payments
-            const migrateProducts = Products.length === 0 ? 'yes' : await select({
-                message: 'Proceed to create these products in Dodo Payments?',
-                choices: [
-                    { name: 'Yes', value: 'yes' },
-                    { name: 'No', value: 'no' }
-                ],
-            });
+            let migrateProducts = 'yes';
+            if (Products.length > 0) {
+                if (process.stdin.isTTY) {
+                    migrateProducts = await select({
+                        message: 'Proceed to create these products in Dodo Payments?',
+                        choices: [
+                            { name: 'Yes', value: 'yes' },
+                            { name: 'No', value: 'no' }
+                        ],
+                    });
+                } else {
+                    logger.log('Non-interactive mode: proceeding with products migration automatically');
+                }
+            }
 
             if (migrateProducts === 'yes') {
                 for (let product of Products) {
@@ -544,28 +599,56 @@ export default {
 
             logger.log('Found ' + validDiscounts.length + ' valid (published) discounts');
 
+            // Discounts limited to certain products must stay limited: Dodo applies a discount to every product unless
+            // restricted_to is set. Their Lemon Squeezy products are matched to the Dodo products migrated from them.
+            // Repeating discounts also need them: their months become billing cycles by the interval of the plans they apply to.
+            const needsMigratedProducts = validDiscounts.some((discount: any) => discount.attributes.is_limited_to_products || discount.attributes.duration === 'repeating');
+            const migratedProducts = needsMigratedProducts ? await fetchMigratedDodoProducts(client, brand_id) : new Map<string, { productId: string; name: string }>();
+            // Intervals of every migrated subscription variant, for repeating discounts that are not limited to products (read once, when first needed)
+            let allPlanIntervals: PlanInterval[] | null = null;
+
             // Process each discount
             for (let discount of validDiscounts) {
                 // Only process percentage discounts - Dodo Payments SDK doesn't support fixed amount discounts
                 if (discount.attributes.amount_type === 'percent') {
-                    let subscriptionCycles: number | null = null;
                     const lsDuration = discount.attributes.duration;
+                    const durationMonths = discount.attributes.duration_in_months;
+                    if (lsDuration === 'repeating' && (typeof durationMonths !== 'number' || durationMonths <= 0)) {
+                        logger.warn(`Invalid duration_in_months (${durationMonths}) for discount "${discount.attributes.name}" - skipping`);
+                        continue;
+                    }
 
-                    if (lsDuration === 'once') {
-                        // "Once" means it applies to 1 cycle
-                        subscriptionCycles = 1;
-                    } else if (lsDuration === 'repeating') {
-                        // "Repeating" uses the specific number of months from Lemon Squeezy
-                        const durationMonths = discount.attributes.duration_in_months;
-                        if (typeof durationMonths !== 'number' || durationMonths <= 0) {
-                            logger.warn(`Invalid duration_in_months (${durationMonths}) for discount "${discount.attributes.name}" - skipping`);
+                    let restrictedTo: string[] | null = null;
+                    let restrictedIntervals: PlanInterval[] | null = null;
+                    if (discount.attributes.is_limited_to_products) {
+                        const limitedTo = await dodoProductsForLimitedDiscount(discount.id, migratedProducts);
+                        if (limitedTo === null) {
+                            logger.warn(`Skipping discount "${discount.attributes.name}" (${discount.attributes.code}) - could not read which products it is limited to from Lemon Squeezy`);
                             continue;
                         }
-                        subscriptionCycles = durationMonths;
-                    } else if (lsDuration === 'forever') {
-                        // "Forever" is represented by null or undefined in Dodo
-                        subscriptionCycles = null;
+                        if (limitedTo.dodoProductIds.length === 0) {
+                            logger.warn(`Skipping discount "${discount.attributes.name}" (${discount.attributes.code}) - it is limited to specific products, none of which have been migrated to Dodo Payments yet. Migrate products first so the limit can be kept.`);
+                            continue;
+                        }
+                        restrictedTo = limitedTo.dodoProductIds;
+                        restrictedIntervals = limitedTo.intervals;
                     }
+
+                    // "Once" applies to 1 cycle and "forever" is null in Dodo. "Repeating" lasts a number of months, which
+                    // becomes billing cycles by the interval of the plans the discount applies to (13 months on a yearly plan = 2 renewals).
+                    let subscriptionCycles: number | null = null;
+                    let cyclesWarning: string | undefined;
+                    if (lsDuration === 'once') {
+                        subscriptionCycles = 1;
+                    } else if (lsDuration === 'repeating') {
+                        if (restrictedIntervals === null && allPlanIntervals === null) {
+                            allPlanIntervals = await migratedSubscriptionIntervals(migratedProducts);
+                        }
+                        const converted = monthsToCycles(durationMonths, restrictedIntervals ?? allPlanIntervals ?? []);
+                        subscriptionCycles = converted.cycles;
+                        cyclesWarning = converted.warning;
+                    }
+
                     const discountData = {
                         name: discount.attributes.name,
                         code: discount.attributes.code,
@@ -575,10 +658,11 @@ export default {
                         usage_limit: discount.attributes.is_limited_redemptions ? discount.attributes.max_redemptions : null,
                         expires_at: discount.attributes.expires_at,
                         brand_id: brand_id,
-                        subscription_cycles: subscriptionCycles
+                        subscription_cycles: subscriptionCycles,
+                        restricted_to: restrictedTo
                     };
 
-                    Coupons.push({ data: discountData });
+                    Coupons.push({ data: discountData, warning: cyclesWarning });
                 } else {
                     // Show warning for fixed amount discounts that cannot be migrated
                     logger.warn(`Skipping fixed amount discount "${discount.attributes.name}" (${discount.attributes.code}) - Dodo Payments SDK doesn't support non-percentage discounts`);
@@ -592,25 +676,47 @@ export default {
                     const value = `${coupon.data.amount / 100}%`;
                     const expiry = coupon.data.expires_at ? ` (expires: ${new Date(coupon.data.expires_at).toLocaleDateString()})` : '';
                     const usage = coupon.data.usage_limit ? ` (max uses: ${coupon.data.usage_limit})` : '';
-                    logger.log(`${index + 1}. ${coupon.data.name} (${coupon.data.code}) - ${value}${expiry}${usage}`);
+                    const scope = coupon.data.restricted_to ? ` (limited to ${coupon.data.restricted_to.length} product(s))` : '';
+                    logger.log(`${index + 1}. ${coupon.data.name} (${coupon.data.code}) - ${value}${expiry}${usage}${scope}`);
+                    if (coupon.warning) logger.warn(`   ${coupon.warning}`);
                 });
 
                 // Ask the user for final confirmation before creating the coupons in Dodo Payments
-                const migrateCoupons = await select({
-                    message: 'Proceed to create these coupons in Dodo Payments?',
-                    choices: [
-                        { name: 'Yes', value: 'yes' },
-                        { name: 'No', value: 'no' }
-                    ],
-                });
+                let migrateCoupons = 'yes';
+                if (process.stdin.isTTY) {
+                    migrateCoupons = await select({
+                        message: 'Proceed to create these coupons in Dodo Payments?',
+                        choices: [
+                            { name: 'Yes', value: 'yes' },
+                            { name: 'No', value: 'no' }
+                        ],
+                    });
+                } else {
+                    logger.log('Non-interactive mode: proceeding with coupons migration automatically');
+                }
 
                 if (migrateCoupons === 'yes') {
                     // Track migration results
                     let successCount = 0;
                     let failureCount = 0;
+                    let alreadyMigratedCount = 0;
+
+                    // Discount codes are unique in Dodo Payments, so a code that already exists (from an earlier run or
+                    // created by hand) is skipped instead of failing with a conflict
+                    let existingCodes = new Set<string>();
+                    try {
+                        existingCodes = await listDiscountCodes(client);
+                    } catch (error: any) {
+                        logger.warn(`Could not list existing discounts in Dodo Payments, so existing codes will not be skipped: ${error?.message ?? error}`);
+                    }
 
                     // Iterate all the stored coupons and create them in Dodo Payments
                     for (let coupon of Coupons) {
+                        if (existingCodes.has(String(coupon.data.code).toLowerCase())) {
+                            logger.log(`Skipping coupon: ${coupon.data.name} (${coupon.data.code}) - already migrated`);
+                            alreadyMigratedCount++;
+                            continue;
+                        }
                         logger.log('');
                         logger.log(`Migrating coupon: ${coupon.data.name} (${coupon.data.code})`);
                         try {
@@ -627,6 +733,9 @@ export default {
                     }
 
                     // Report results based on actual success/failure
+                    if (alreadyMigratedCount > 0) {
+                        logger.log(`${alreadyMigratedCount} coupon(s) were already migrated by an earlier run and were not created again.`);
+                    }
                     if (failureCount === 0) {
                         logger.success('All coupons migrated successfully!');
                         completedCoupons = true;
@@ -664,13 +773,18 @@ export default {
 
             logger.log('Found ' + customers.data?.meta.page.total + ' customers in Lemon Squeezy');
 
-            const proceedCustomersMigration = await select({
-                message: 'Proceed to migrate customers to Dodo Payments?',
-                choices: [
-                    { name: 'Yes', value: 'yes' },
-                    { name: 'No', value: 'no' }
-                ],
-            });
+            let proceedCustomersMigration = 'yes';
+            if (process.stdin.isTTY) {
+                proceedCustomersMigration = await select({
+                    message: 'Proceed to migrate customers to Dodo Payments?',
+                    choices: [
+                        { name: 'Yes', value: 'yes' },
+                        { name: 'No', value: 'no' }
+                    ],
+                });
+            } else {
+                logger.log('Non-interactive mode: proceeding with customers migration automatically');
+            }
 
             if (proceedCustomersMigration === 'yes') {
                 // Customers from an earlier run are recognised by email, so running the tool again never creates duplicates.
@@ -873,13 +987,18 @@ export default {
                         logger.log(`${index + 1}. ${lk.display_key} - ${lk.customer_email} - ${limit} - Expires: ${expiry}${disabledLabel}`);
                     });
 
-                    const migrateLicenseKeysConfirm = await select({
-                        message: `Proceed to create ${licenseKeysToMigrate.length} license keys in Dodo Payments?`,
-                        choices: [
-                            { name: 'Yes', value: 'yes' },
-                            { name: 'No', value: 'no' }
-                        ],
-                    });
+                    let migrateLicenseKeysConfirm = 'yes';
+                    if (process.stdin.isTTY) {
+                        migrateLicenseKeysConfirm = await select({
+                            message: `Proceed to create ${licenseKeysToMigrate.length} license keys in Dodo Payments?`,
+                            choices: [
+                                { name: 'Yes', value: 'yes' },
+                                { name: 'No', value: 'no' }
+                            ],
+                        });
+                    } else {
+                        logger.log('Non-interactive mode: proceeding with license keys migration automatically');
+                    }
 
                     if (migrateLicenseKeysConfirm === 'yes') {
                         let lkSuccessCount = 0;

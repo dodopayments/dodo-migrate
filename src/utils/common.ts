@@ -44,6 +44,29 @@ export async function retryWithBackoff<T>(
     throw new Error(`${label}: max retries exceeded`);
 }
 
+/** Billing interval of a source plan, as far as converting discount durations is concerned */
+export type PlanInterval = 'month' | 'year' | 'other';
+
+/**
+ * Converts a discount that repeats for a number of months into Dodo Payments subscription_cycles (billing periods).
+ *
+ * `intervals` are the billing intervals of the source plans the discount applies to: the plans it is restricted to,
+ * or every migrated plan when it is unrestricted.
+ * - Only yearly plans: one cycle per started year (13 months -> 2 renewals).
+ * - Only monthly plans, or no known plans: one cycle per month.
+ * - Monthly and yearly plans mixed: one cycle per month, with a warning, because on the yearly plans every cycle is a year.
+ */
+export function monthsToCycles(months: number, intervals: PlanInterval[]): { cycles: number; warning?: string } {
+    const hasYearly = intervals.includes('year');
+    if (hasYearly && intervals.every((interval) => interval === 'year')) {
+        return { cycles: Math.ceil(months / 12) };
+    }
+    if (hasYearly) {
+        return { cycles: months, warning: `⚠ repeats ${months} months; on yearly plans this is ${months} renewals` };
+    }
+    return { cycles: months };
+}
+
 export interface LicenseKeyToMigrate {
     key: string;
     /** Dodo customer ID (mapped from source) */

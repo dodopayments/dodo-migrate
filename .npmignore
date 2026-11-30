@@ -6,3 +6,8 @@ run.sh
 bun.lock
 bun.lockb
 src/
+.omo
+tsconfig.json
+.github
+.env*
+test

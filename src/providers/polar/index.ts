@@ -2,8 +2,8 @@ import { Polar } from '@polar-sh/sdk';
 import DodoPayments from 'dodopayments';
 import { select, checkbox, password } from '@inquirer/prompts';
 import { logger } from '../../utils/logger';
-import { getDodoCredentials, setupDodoClient, selectDodoBrand } from '../../utils/dodo';
-import { delay, retryWithBackoff, type LicenseKeyToMigrate } from '../../utils/common';
+import { getDodoCredentials, setupDodoClient, selectDodoBrand, mapMigratedProducts, listDiscountCodes, mapCustomersByEmail } from '../../utils/dodo';
+import { delay, monthsToCycles, retryWithBackoff, type LicenseKeyToMigrate, type PlanInterval } from '../../utils/common';
 import { Product } from '@polar-sh/sdk/models/components/product.js';
 
 export default {
@@ -41,6 +41,12 @@ export default {
                 describe: 'Polar.sh Organization ID (if user has multiple orgs)',
                 type: 'string',
                 demandOption: false
+            })
+            .option('polar-server', {
+                describe: 'Polar.sh API to read from (default: production, or sandbox when POLAR_SERVER=sandbox is set)',
+                type: 'string',
+                choices: ['production', 'sandbox'],
+                demandOption: false
             });
     },
     handler: async (argv: any) => {
@@ -71,9 +77,11 @@ export default {
 
         const { apiKey: DODO_API_KEY, mode: MODE } = await getDodoCredentials(argv);
 
-        // Initialize Polar SDK with the access token
+        // Initialize Polar SDK with the access token, against production unless the sandbox is asked for
+        const server: 'production' | 'sandbox' = argv['polar-server'] ?? (process.env.POLAR_SERVER === 'sandbox' ? 'sandbox' : 'production');
         const polar = new Polar({
-            accessToken: PROVIDER_API_KEY
+            accessToken: PROVIDER_API_KEY,
+            server
         });
 
         // Verify Polar.sh connection and fetch available organizations
@@ -164,6 +172,7 @@ export default {
         let productIdMap = new Map<string, string>();
         let benefitToProductMap = new Map<string, string>();
         let customerIdMap = new Map<string, string>();
+        let polarProducts: Product[] | undefined;
 
         if (migrateTypes.includes('license_keys')) {
             if (!migrateTypes.includes('products') || !migrateTypes.includes('customers')) {
@@ -178,10 +187,11 @@ export default {
             if (result.completed) completedMigrations.push('products');
             productIdMap = result.idMap;
             benefitToProductMap = result.benefitToProductMap;
+            polarProducts = result.polarProducts;
         }
 
         if (migrateTypes.includes('discounts')) {
-            const completed = await migrateDiscounts(polar, client, organization_id, brand_id);
+            const completed = await migrateDiscounts(polar, client, organization_id, brand_id, polarProducts);
             if (completed) completedMigrations.push('discounts');
         }
 
@@ -215,40 +225,71 @@ export default {
 interface ProductToMigrate {
     type: 'one_time_product' | 'subscription_product';
     polar_id: string;
+    polar_price_id: string;
     data: any; // Using any to match Stripe provider pattern
     benefits: Array<{ description: string, type: 'license_keys' | string }>;
 }
 
-async function migrateProducts(polar: Polar, client: any, organization_id: string, brand_id: string): Promise<{ completed: boolean; idMap: Map<string, string>; benefitToProductMap: Map<string, string> }> {
+async function fetchPolarProducts(polar: Polar, organization_id: string): Promise<Product[]> {
+    const products: Product[] = [];
+    let page = 1;
+    let hasMore = true;
+    while (hasMore) {
+        await delay(200);
+        const response = await retryWithBackoff(
+            () => polar.products.list({ organizationId: organization_id, page }),
+            { label: 'polar.products.list' }
+        );
+        if (response.result?.items?.length) {
+            products.push(...response.result.items);
+        }
+        const pagination = response.result?.pagination;
+        hasMore = pagination ? page < pagination.maxPage : false;
+        page++;
+    }
+    return products;
+}
+
+const toPlanInterval = (interval: string): PlanInterval => (interval === 'month' || interval === 'year' ? interval : 'other');
+
+/** Billing intervals of a Polar product's active recurring prices (one-time prices have none) */
+function planIntervals(product: Product): PlanInterval[] {
+    const recurring = (product.prices || []).filter((price: any) => !price.isArchived && price.type === 'recurring').map((price: any) => price.recurringInterval);
+    const intervals = recurring.length > 0 ? recurring : product.recurringInterval ? [product.recurringInterval] : [];
+    return intervals.map(toPlanInterval);
+}
+
+type ProductsResult = { completed: boolean; idMap: Map<string, string>; benefitToProductMap: Map<string, string>; polarProducts?: Product[] };
+
+async function migrateProducts(polar: Polar, client: any, organization_id: string, brand_id: string): Promise<ProductsResult> {
     logger.log('\n=== Starting Products Migration ===');
     const idMap = new Map<string, string>();
     const benefitToProductMap = new Map<string, string>();
+    let polarProducts: Product[] | undefined;
 
     try {
         logger.log('Fetching products from Polar.sh...');
-        const products: Product[] = [];
-        let page = 1;
-        let hasMore = true;
-        while (hasMore) {
-            await delay(200);
-            const response = await retryWithBackoff(
-                () => polar.products.list({ organizationId: organization_id, page }),
-                { label: 'polar.products.list' }
-            );
-            if (response.result?.items?.length) {
-                products.push(...response.result.items);
-            }
-            const pagination = response.result?.pagination;
-            hasMore = pagination ? page < pagination.maxPage : false;
-            page++;
-        }
+        const products = await fetchPolarProducts(polar, organization_id);
+        polarProducts = products;
 
         if (products.length === 0) {
             logger.log('No products found in Polar.sh. Skipping products migration.');
-            return { completed: false, idMap, benefitToProductMap };
+            return { completed: false, idMap, benefitToProductMap, polarProducts };
         }
 
         logger.log(`Found ${products.length} products to migrate`);
+
+        // Each Polar price becomes one Dodo product stamped with metadata.polar_price_id, so prices that an earlier run
+        // already migrated are skipped instead of duplicated. Products from runs that only recorded polar_product_id
+        // count as migrated for every price of their Polar product. Either way, the earlier Dodo product is used for
+        // license keys, so they can be migrated on a later run.
+        const dodoIdsByPolarProduct = await mapMigratedProducts(client, brand_id, 'polar_product_id');
+        const dodoIdsByPolarPrice = await mapMigratedProducts(client, brand_id, 'polar_price_id');
+        const dodoIdsWithPriceId = new Set([...dodoIdsByPolarPrice.values()].flat());
+        for (const [polarProductId, dodoIds] of dodoIdsByPolarProduct) {
+            idMap.set(polarProductId, dodoIds[0]);
+        }
+        let alreadyMigratedCount = 0;
 
         // Transform Polar products to Dodo format
         const productsToMigrate: ProductToMigrate[] = [];
@@ -283,6 +324,12 @@ async function migrateProducts(polar: Polar, client: any, organization_id: strin
             for (const price of prices) {
                 // Skip archived prices
                 if (price.isArchived) {
+                    continue;
+                }
+
+                const migratedWithoutPriceId = (dodoIdsByPolarProduct.get(product.id) ?? []).some((dodoId) => !dodoIdsWithPriceId.has(dodoId));
+                if (dodoIdsByPolarPrice.has(price.id) || migratedWithoutPriceId) {
+                    alreadyMigratedCount++;
                     continue;
                 }
 
@@ -326,12 +373,13 @@ async function migrateProducts(polar: Polar, client: any, organization_id: strin
 
                     // Map billing period to payment/subscription intervals
                     // Dodo expects capitalized values: Day, Week, Month, Year
-                    // For standard subscriptions, payment frequency = subscription period
+                    // The customer is charged once per interval; the subscription itself lasts 20 years (see below)
                     const intervalUnit = billingPeriod === 'monthly' ? 'Month' : 'Year';
 
                     productsToMigrate.push({
                         type: 'subscription_product',
                         polar_id: product.id,
+                        polar_price_id: price.id,
                         data: {
                             name: variantName,
                             description: product.description || '',
@@ -346,8 +394,11 @@ async function migrateProducts(polar: Polar, client: any, organization_id: strin
                                 billing_period: billingPeriod,
                                 payment_frequency_count: 1,
                                 payment_frequency_interval: intervalUnit,
-                                subscription_period_count: 240, // 20 years max subscription period
-                                subscription_period_interval: intervalUnit
+                                // Renew until cancelled: Dodo's maximum subscription length of 20 years, always in years.
+                                // 240 in the billing interval only works for monthly plans; yearly plans became 240 years
+                                // and were rejected with "Subscription period cannot exceed 20 years".
+                                subscription_period_count: 20,
+                                subscription_period_interval: 'Year'
                             },
                             brand_id: brand_id
                         },
@@ -358,6 +409,7 @@ async function migrateProducts(polar: Polar, client: any, organization_id: strin
                     productsToMigrate.push({
                         type: 'one_time_product',
                         polar_id: product.id,
+                        polar_price_id: price.id,
                         data: {
                             name: variantName,
                             description: product.description || '',
@@ -378,9 +430,13 @@ async function migrateProducts(polar: Polar, client: any, organization_id: strin
             }
         }
 
+        if (alreadyMigratedCount > 0) {
+            logger.log(`${alreadyMigratedCount} price(s) were already migrated by an earlier run and will be skipped`);
+        }
+
         if (productsToMigrate.length === 0) {
             logger.log('No compatible products found to migrate.');
-            return { completed: false, idMap, benefitToProductMap };
+            return { completed: false, idMap, benefitToProductMap, polarProducts };
         }
 
         // Show preview of products that will be migrated
@@ -425,7 +481,7 @@ async function migrateProducts(polar: Polar, client: any, organization_id: strin
 
         if (shouldProceed !== 'yes') {
             logger.log('Products migration cancelled by user.');
-            return { completed: false, idMap, benefitToProductMap };
+            return { completed: false, idMap, benefitToProductMap, polarProducts };
         }
 
         logger.log('\n[LOG] Starting products migration...');
@@ -436,6 +492,7 @@ async function migrateProducts(polar: Polar, client: any, organization_id: strin
             try {
                 product.data.metadata = {
                     polar_product_id: product.polar_id,
+                    polar_price_id: product.polar_price_id,
                     migrated_from: 'polar',
                     migrated_at: new Date().toISOString()
                 };
@@ -457,10 +514,10 @@ async function migrateProducts(polar: Polar, client: any, organization_id: strin
         if (errorCount > 0) {
             logger.warn(`Errors encountered: ${errorCount}`);
         }
-        return { completed: true, idMap, benefitToProductMap };
+        return { completed: true, idMap, benefitToProductMap, polarProducts };
     } catch (error: any) {
         logger.error('Failed to migrate products!', error.message);
-        return { completed: false, idMap, benefitToProductMap };
+        return { completed: false, idMap, benefitToProductMap, polarProducts };
     }
 }
 
@@ -469,7 +526,7 @@ interface DiscountToMigrate {
     [key: string]: any; // Using any to match Stripe provider pattern
 }
 
-async function migrateDiscounts(polar: Polar, client: DodoPayments, organization_id: string, brand_id: string): Promise<boolean> {
+async function migrateDiscounts(polar: Polar, client: DodoPayments, organization_id: string, brand_id: string, polarProducts?: Product[]): Promise<boolean> {
     logger.log('\n[LOG] === Starting Discounts Migration ===');
 
     try {
@@ -501,6 +558,24 @@ async function migrateDiscounts(polar: Polar, client: DodoPayments, organization
         // Transform Polar discounts to Dodo format
         const discountsToMigrate: DiscountToMigrate[] = [];
 
+        // Polar can restrict a discount to specific products. Look up the Dodo products migrated from them, so a
+        // restricted discount stays restricted instead of applying to every product.
+        const hasRestrictedDiscounts = discounts.some((d: any) => Array.isArray(d.products) && d.products.length > 0);
+        const dodoIdsByPolarProduct = hasRestrictedDiscounts ? await mapMigratedProducts(client, brand_id, 'polar_product_id') : new Map<string, string[]>();
+
+        // Discount codes are unique in Dodo Payments, so a code that already exists (from an earlier run or created by hand)
+        // is skipped instead of failing on create
+        const existingCodes = await listDiscountCodes(client);
+        let alreadyMigratedCount = 0;
+
+        // A repeating discount lasts a number of months, but Dodo counts billing periods. Converting needs the billing
+        // intervals of the Polar products it applies to, so fetch them when products were not migrated in this run.
+        const hasRepeatingDiscounts = discounts.some((d: any) => d.duration === 'repeating');
+        const sourceProducts = hasRepeatingDiscounts ? polarProducts ?? await fetchPolarProducts(polar, organization_id) : [];
+        const intervalsByPolarProduct = new Map(sourceProducts.map((p) => [p.id, planIntervals(p)]));
+        // Shown in the preview for repeating discounts on a mix of monthly and yearly plans
+        const cycleWarnings = new Map<string, string>();
+
         for (const discount of discounts) {
             // Skip discounts that have already expired
             if (discount.endsAt && new Date(discount.endsAt) < new Date()) {
@@ -508,14 +583,51 @@ async function migrateDiscounts(polar: Polar, client: DodoPayments, organization
                 continue;
             }
 
-            // Warn if discount is restricted to specific products (not supported in Dodo)
-            if ('products' in discount && discount.products && discount.products.length > 0) {
-                logger.warn(`Discount "${discount.code}" is restricted to ${discount.products.length} specific products. Product restrictions cannot be migrated to Dodo Payments.`);
+            // Product restrictions: keep them, or skip the discount if none of its products have been migrated yet
+            let restrictedTo: string[] | null = null;
+            if (Array.isArray(discount.products) && discount.products.length > 0) {
+                const ids = new Set<string>();
+                for (const product of discount.products) {
+                    for (const dodoId of dodoIdsByPolarProduct.get(product.id) ?? []) ids.add(dodoId);
+                }
+                if (ids.size === 0) {
+                    logger.warn(`Skipping discount "${discount.code}" - it is restricted to specific products, none of which have been migrated to Dodo Payments yet. Migrate products first so the restriction can be kept.`);
+                    continue;
+                }
+                restrictedTo = [...ids];
+            }
+
+            // Duration on subscriptions: Dodo applies a discount to every renewal unless subscription_cycles is set.
+            // once -> 1 cycle, forever -> no limit, repeating -> months converted to billing periods of the plans it applies to
+            // (yearly-only plans: one per started year; monthly or mixed: one per month, mixed with a preview warning).
+            let subscriptionCycles: number | null = null;
+            let cycleWarning: string | undefined;
+            if (discount.duration === 'once') {
+                subscriptionCycles = 1;
+            } else if (discount.duration === 'repeating') {
+                const durationInMonths = discount.durationInMonths;
+                if (typeof durationInMonths !== 'number' || durationInMonths <= 0) {
+                    logger.warn(`Skipping discount "${discount.code}" - invalid durationInMonths (${durationInMonths})`);
+                    continue;
+                }
+                // Restricted: the intervals of those products (falling back to the interval Polar lists on the discount's
+                // product); unrestricted: the intervals of every Polar product
+                const intervals: PlanInterval[] = Array.isArray(discount.products) && discount.products.length > 0
+                    ? discount.products.flatMap((p: any) => intervalsByPolarProduct.get(p.id) ?? (p.recurringInterval ? [toPlanInterval(p.recurringInterval)] : []))
+                    : [...intervalsByPolarProduct.values()].flat();
+                const converted = monthsToCycles(durationInMonths, intervals);
+                subscriptionCycles = converted.cycles;
+                cycleWarning = converted.warning;
             }
 
             // Skip discounts without code
             if (!discount.code) {
                 logger.warn(`Skipping discount without code`);
+                continue;
+            }
+
+            if (existingCodes.has(discount.code.toLowerCase())) {
+                alreadyMigratedCount++;
                 continue;
             }
 
@@ -552,10 +664,17 @@ async function migrateDiscounts(polar: Polar, client: DodoPayments, organization
                 amount: discountValue,
                 usage_limit: discount.maxRedemptions || null,
                 expires_at: expiresAt,
+                restricted_to: restrictedTo,
+                subscription_cycles: subscriptionCycles,
                 brand_id: brand_id
             };
+            if (cycleWarning) cycleWarnings.set(discount.code, cycleWarning);
 
             discountsToMigrate.push(transformedDiscount);
+        }
+
+        if (alreadyMigratedCount > 0) {
+            logger.log(`${alreadyMigratedCount} discount(s) already exist in Dodo Payments and will be skipped`);
         }
 
         if (discountsToMigrate.length === 0) {
@@ -584,6 +703,12 @@ async function migrateDiscounts(polar: Polar, client: DodoPayments, organization
             logger.log(`   Value: ${value}`);
             logger.log(`   Usage Limit: ${usageLimit}`);
             logger.log(`   Expires: ${expiration}`);
+            logger.log(`   Applies to: ${discount.restricted_to ? `${discount.restricted_to.length} product(s)` : 'All products'}`);
+            logger.log(`   Subscription duration: ${discount.subscription_cycles ? `${discount.subscription_cycles} billing period(s)` : 'Every renewal'}`);
+            const cycleWarning = cycleWarnings.get(discount.code);
+            if (cycleWarning) {
+                logger.log(`   ${cycleWarning}`);
+            }
         });
 
         logger.log('\n=====================================');
@@ -691,6 +816,11 @@ async function migrateCustomers(polar: Polar, client: DodoPayments, organization
 
         logger.log(`Found ${customers.length} customers to process`);
 
+        // Customers are matched by email, so customers that already exist in Dodo Payments are not created again.
+        // They are still mapped, so license keys can be attached to them.
+        const existingCustomers = await mapCustomersByEmail(client);
+        let alreadyMigratedCount = 0;
+
         // Transform Polar customers to Dodo format
         const customersToMigrate: CustomerToMigrate[] = [];
 
@@ -704,6 +834,13 @@ async function migrateCustomers(polar: Polar, client: DodoPayments, organization
             // Skip customers that have been deleted in Polar
             if (customer.deletedAt) {
                 logger.log(`Skipping deleted customer: ${customer.id}`);
+                continue;
+            }
+
+            const existingCustomerId = existingCustomers.get(customer.email.trim().toLowerCase());
+            if (existingCustomerId) {
+                idMap.set(customer.id, existingCustomerId);
+                alreadyMigratedCount++;
                 continue;
             }
 
@@ -741,6 +878,10 @@ async function migrateCustomers(polar: Polar, client: DodoPayments, organization
             };
 
             customersToMigrate.push(transformedCustomer);
+        }
+
+        if (alreadyMigratedCount > 0) {
+            logger.log(`${alreadyMigratedCount} customer(s) already exist in Dodo Payments (matched by email) and will be skipped`);
         }
 
         if (customersToMigrate.length === 0) {
@@ -850,7 +991,7 @@ async function migrateLicenseKeys(
         let skippedCount = 0;
 
         for (const key of allKeys) {
-            if (key.status === 'revoked' || key.status === 'disabled') {
+            if (key.status === 'revoked') {
                 logger.log(`Skipping ${key.status} license key: ${key.id}`);
                 skippedCount++;
                 continue;
@@ -883,6 +1024,7 @@ async function migrateLicenseKeys(
                 dodo_product_id: dodoProductId,
                 activations_limit: key.limitActivations ?? null,
                 expires_at: key.expiresAt ?? null,
+                disabled: key.status === 'disabled',
                 source_key_id: key.id,
                 display_key: `****${key.key.slice(-6)}`,
                 product_name: 'Product ' + polarProductId,
@@ -903,7 +1045,7 @@ async function migrateLicenseKeys(
             logger.log(`${index + 1}. ${lk.display_key} - ${lk.customer_email} - ${limit} - Expires: ${expiry}`);
         });
         if (skippedCount > 0) {
-            logger.warn(`${skippedCount} license keys were skipped (revoked/disabled/unmapped)`);
+            logger.warn(`${skippedCount} license keys were skipped (revoked/unmapped)`);
         }
         logger.log('=====================================');
 
@@ -939,10 +1081,29 @@ async function migrateLicenseKeys(
                     activations_limit: lk.activations_limit,
                     expires_at: lk.expires_at,
                 });
-                logger.success(`Migrated license key: ${lk.display_key} (Dodo ID: ${created.id})`);
+                if (lk.disabled) {
+                    try {
+                        await retryWithBackoff(() => client.licenseKeys.update(created.id, { disabled: true }), { label: 'disable license key' });
+                    } catch (disableError: any) {
+                        logger.error(`License key ${lk.display_key} was created (Dodo ID: ${created.id}) but could NOT be disabled: ${disableError.message}. It is currently active - disable it manually.`);
+                        errorCount++;
+                        continue;
+                    }
+                }
+                logger.success(`Migrated license key: ${lk.display_key}${lk.disabled ? ' (disabled)' : ''} (Dodo ID: ${created.id})`);
                 successCount++;
             } catch (error: any) {
                 if (error.status === 409) {
+                    // An earlier run may have created a disabled key and stopped before disabling it, so make sure it is disabled
+                    if (lk.disabled) {
+                        try {
+                            await ensureLicenseKeyDisabled(client, lk.key, lk.dodo_product_id);
+                        } catch (disableError: any) {
+                            logger.error(`License key ${lk.display_key} already exists in Dodo but could NOT be confirmed disabled: ${disableError.message}. It may be active - disable it manually.`);
+                            errorCount++;
+                            continue;
+                        }
+                    }
                     logger.warn(`License key ${lk.display_key} already exists in Dodo. Skipping.`);
                     duplicateCount++;
                 } else {
@@ -965,4 +1126,24 @@ async function migrateLicenseKeys(
         logger.error('Failed to migrate license keys!', error.message);
         return false;
     }
+}
+
+/**
+ * Finds an existing Dodo license key by its key string within a product and disables it if it is still active.
+ * Throws if the key cannot be found, so the caller never reports it as done.
+ */
+async function ensureLicenseKeyDisabled(client: DodoPayments, key: string, productId: string): Promise<void> {
+    let page = await client.licenseKeys.list({ product_id: productId, page_number: 0, page_size: 100 });
+    while (true) {
+        const existing = page.items.find((candidate) => candidate.key === key);
+        if (existing) {
+            if (existing.status !== 'disabled') {
+                await retryWithBackoff(() => client.licenseKeys.update(existing.id, { disabled: true }), { label: 'disable license key' });
+            }
+            return;
+        }
+        if (!page.hasNextPage()) break;
+        page = await page.getNextPage();
+    }
+    throw new Error('the existing key could not be found in Dodo Payments');
 }

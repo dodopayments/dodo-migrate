@@ -56,6 +56,7 @@ dodo-migrate paddle --migrate-types=customers,products
 - Product name and description
 - One-time prices → One-time products in Dodo Payments
 - Recurring prices → Subscription products in Dodo Payments
+- Free trials (Paddle `trial_period` → trial days: 1 day per day, 7 per week, 30 per month, 365 per year)
 - Currency and pricing information
 - Tax-inclusive status (checked from Paddle's tax_mode field)
 - Active products only
@@ -64,6 +65,8 @@ dodo-migrate paddle --migrate-types=customers,products
 - Discount names and codes
 - Percentage discounts (flat amount discounts are skipped)
 - Usage limits and expiration dates
+- Product restrictions: a discount restricted to specific Paddle products or prices only applies to the Dodo Payments products migrated from them. Restricted discounts whose products have not been migrated yet are skipped with a warning, so migrate products first.
+- Duration on subscriptions: discounts that don't recur apply to the first billing period only, and `maximum_recurring_intervals` becomes the number of billing periods
 - Active discounts only
 
 **Customers:**

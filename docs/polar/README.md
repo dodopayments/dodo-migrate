@@ -59,6 +59,10 @@ dodo-migrate polar \
   --polar-organization-id="org_xxxxx"  # Only if you have multiple orgs
 ```
 
+### Polar Sandbox
+
+Add `--polar-server=sandbox` to read from the [Polar sandbox](https://sandbox.polar.sh) with a sandbox token. Without the flag the CLI reads from production, unless the environment variable `POLAR_SERVER=sandbox` is set.
+
 ---
 
 ## Supported Data Types
@@ -90,21 +94,25 @@ dodo-migrate polar \
 
 **What's Migrated:**
 - Discount codes
-- Percentage and fixed amount discounts
+- Percentage discounts
 - Usage limits (max redemptions)
 - Expiration dates
 - Discount names
+- Product restrictions
+- Duration on subscriptions (once/repeating/forever)
 
 **Transformations:**
 - Polar basis points → Percentage (2000 basis points → 20%)
-- Fixed amounts preserved with currency
 - Expiration dates converted to ISO 8601 format
+- Product restrictions → the Dodo Payments products migrated from those Polar products
+- Duration → billing periods: once → 1, forever → every renewal, repeating → depends on the plans the discount applies to (the products it is restricted to, or every Polar product when unrestricted):
+  - only yearly plans → one per started year (3 months → 1, 13 months → 2)
+  - monthly plans → one per month of `durationInMonths`
+  - monthly and yearly plans mixed → one per month, and the preview warns that on yearly plans each one is a year
 
 **Limitations:**
-- ⚠️ **Product restrictions not migrated**
-  - Discounts restricted to specific products will be created without restrictions
-  - Warning logged during migration
-- Discount duration types (once/repeating/forever) → Only expiration date migrated
+- Fixed amount discounts are skipped with a warning
+- Discounts restricted to products that have not been migrated yet are skipped with a warning, so migrate products first
 - Expired discounts automatically skipped
 
 ### ✅ Customers
@@ -164,6 +172,7 @@ dodo-migrate polar \
 | `--mode` | Environment: `test_mode` or `live_mode` | No | `test_mode` |
 | `--migrate-types` | Comma-separated: `products`, `discounts`, `customers`, `license_keys` | No | Interactive: Prompts<br>Non-interactive: `products,discounts` |
 | `--polar-organization-id` | Polar organization ID (if multiple orgs) | Only if multiple orgs in non-interactive mode | Auto-select if single org |
+| `--polar-server` | Polar API: `production` or `sandbox` | No | `production` (`sandbox` if `POLAR_SERVER=sandbox` is set) |
 
 ---
 

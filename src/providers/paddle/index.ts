@@ -1,7 +1,25 @@
 import DodoPayments from 'dodopayments';
 import { select, checkbox, password } from '@inquirer/prompts';
 import { logger } from '../../utils/logger';
-import { getDodoCredentials, setupDodoClient, selectDodoBrand } from '../../utils/dodo';
+import { getDodoCredentials, setupDodoClient, selectDodoBrand, mapMigratedProducts, listDiscountCodes, mapCustomersByEmail } from '../../utils/dodo';
+
+const DAYS_PER_TRIAL_INTERVAL: Record<string, number> = {
+    day: 1,
+    week: 7,
+    month: 30,
+    year: 365
+};
+
+/**
+ * Converts a Paddle price's trial_period ({ interval, frequency }) to days.
+ * Returns 0 when there is no trial, and null when the trial cannot be converted (so the price is not migrated without it).
+ */
+function paddleTrialDays(trialPeriod: { interval?: string; frequency?: number } | null | undefined): number | null {
+    if (!trialPeriod) return 0;
+    const daysPerInterval = trialPeriod.interval ? DAYS_PER_TRIAL_INTERVAL[trialPeriod.interval] : undefined;
+    if (!daysPerInterval || typeof trialPeriod.frequency !== 'number' || trialPeriod.frequency <= 0) return null;
+    return trialPeriod.frequency * daysPerInterval;
+}
 
 // Helper function to make Paddle API requests
 async function makePaddleRequest(endpoint: string, apiKey: string, options: RequestInit = {}, environment: 'production' | 'sandbox' = 'production') {
@@ -83,11 +101,10 @@ export default {
                 demandOption: false
             })
             .option('paddle-environment', {
-                describe: 'Paddle environment',
+                describe: 'Paddle environment (defaults to sandbox for pdl_sdbx_ keys, production otherwise)',
                 type: 'string',
                 choices: ['production', 'sandbox'],
-                demandOption: false,
-                default: 'production'
+                demandOption: false
             })
             .option('dodo-api-key', {
                 describe: 'Dodo Payments API Key',
@@ -133,9 +150,9 @@ export default {
             })).trim();
         }
 
-        // Default to sandbox environment for safety
+        // Without --paddle-environment, pick the environment the key belongs to: sandbox keys start with pdl_sdbx_
         if (!argv['paddle-environment']) {
-            PADDLE_ENV = 'sandbox';
+            PADDLE_ENV = PROVIDER_API_KEY.startsWith('pdl_sdbx_') ? 'sandbox' : 'production';
         }
 
         const { apiKey: DODO_API_KEY, mode: MODE } = await getDodoCredentials(argv);
@@ -253,6 +270,10 @@ async function migrateProducts(apiKey: string, client: DodoPayments, brand_id: s
         const prices = await fetchAllPages('/prices', apiKey, environment);
         logger.log(`Found ${prices.length} prices`);
 
+        // Each Paddle price becomes one Dodo product stamped with metadata.paddle_price_id,
+        // so prices that an earlier run already migrated are skipped instead of duplicated.
+        const alreadyMigrated = await mapMigratedProducts(client, brand_id, 'paddle_price_id');
+        let alreadyMigratedCount = 0;
 
         // Transform Paddle products to Dodo format
         const productsToMigrate: ProductToMigrate[] = [];
@@ -275,6 +296,11 @@ async function migrateProducts(apiKey: string, client: DodoPayments, brand_id: s
             // Process each price for this product
             for (const price of productPrices) {
                 if (price.status !== 'active') {
+                    continue;
+                }
+
+                if (alreadyMigrated.has(price.id)) {
+                    alreadyMigratedCount++;
                     continue;
                 }
 
@@ -333,6 +359,17 @@ async function migrateProducts(apiKey: string, client: DodoPayments, brand_id: s
                         priceObject.tax_inclusive = true;
                     }
 
+                    // Keep the free trial. Without it, subscribers would be charged on the first day.
+                    // Paddle stores trials as { interval, frequency }; Dodo takes days (converted like the Lemon Squeezy provider).
+                    const trialDays = paddleTrialDays(price.trial_period);
+                    if (trialDays === null) {
+                        logger.warn(`Unsupported trial period ${JSON.stringify(price.trial_period)} for product "${product.name}", skipping this price.`);
+                        continue;
+                    }
+                    if (trialDays > 0) {
+                        priceObject.trial_period_days = trialDays;
+                    }
+
                     productsToMigrate.push({
                         type: 'subscription_product',
                         paddle_id: product.id,
@@ -385,6 +422,10 @@ async function migrateProducts(apiKey: string, client: DodoPayments, brand_id: s
             }
         }
 
+        if (alreadyMigratedCount > 0) {
+            logger.log(`${alreadyMigratedCount} price(s) were already migrated by an earlier run and will be skipped`);
+        }
+
         if (productsToMigrate.length === 0) {
             logger.log('No compatible products found to migrate.');
             return;
@@ -404,6 +445,9 @@ async function migrateProducts(apiKey: string, client: DodoPayments, brand_id: s
             logger.log(`   Type: ${type}${billing}`);
             logger.log(`   Price: ${product.data.price.currency} ${price.toFixed(2)}`);
             logger.log(`   Tax Status: ${taxStatus}`);
+            if (product.data.price.trial_period_days) {
+                logger.log(`   Free trial: ${product.data.price.trial_period_days} days`);
+            }
             logger.log(`   Paddle ID: ${product.paddle_id}`);
         });
 
@@ -481,6 +525,17 @@ async function migrateDiscounts(apiKey: string, client: DodoPayments, brand_id: 
         // Transform Paddle discounts to Dodo format
         const discountsToMigrate: DiscountToMigrate[] = [];
 
+        // Paddle can restrict a discount to products (pro_...) or prices (pri_...). Look up the Dodo products migrated
+        // from them, so a restricted discount stays restricted instead of applying to every product.
+        const hasRestrictedDiscounts = discounts.some((d: any) => Array.isArray(d.restrict_to) && d.restrict_to.length > 0);
+        const dodoIdsByPaddleProduct = hasRestrictedDiscounts ? await mapMigratedProducts(client, brand_id, 'paddle_product_id') : new Map<string, string[]>();
+        const dodoIdsByPaddlePrice = hasRestrictedDiscounts ? await mapMigratedProducts(client, brand_id, 'paddle_price_id') : new Map<string, string[]>();
+
+        // Discount codes are unique in Dodo Payments, so a code that already exists (from an earlier run or created by hand)
+        // is skipped instead of failing on create
+        const existingCodes = await listDiscountCodes(client);
+        let alreadyMigratedCount = 0;
+
         for (const discount of discounts) {
             // Skip inactive discounts
             if (discount.status !== 'active') {
@@ -497,6 +552,11 @@ async function migrateDiscounts(apiKey: string, client: DodoPayments, brand_id: 
             // Skip discounts without a code (required for Dodo Payments)
             if (!discount.code) {
                 logger.log(`Skipping discount "${discount.id}" - no code found (required for Dodo Payments)`);
+                continue;
+            }
+
+            if (existingCodes.has(discount.code.toLowerCase())) {
+                alreadyMigratedCount++;
                 continue;
             }
 
@@ -532,6 +592,28 @@ async function migrateDiscounts(apiKey: string, client: DodoPayments, brand_id: 
                 expiresAt = new Date(discount.expires_at).toISOString();
             }
 
+            // Product restrictions: keep them, or skip the discount if none of its products have been migrated yet
+            let restrictedTo: string[] | null = null;
+            if (Array.isArray(discount.restrict_to) && discount.restrict_to.length > 0) {
+                const ids = new Set<string>();
+                for (const paddleId of discount.restrict_to as string[]) {
+                    for (const dodoId of dodoIdsByPaddleProduct.get(paddleId) ?? dodoIdsByPaddlePrice.get(paddleId) ?? []) {
+                        ids.add(dodoId);
+                    }
+                }
+                if (ids.size === 0) {
+                    logger.warn(`Skipping discount "${discount.code}" - it is restricted to specific products, none of which have been migrated to Dodo Payments yet. Migrate products first so the restriction can be kept.`);
+                    continue;
+                }
+                restrictedTo = [...ids];
+            }
+
+            // Duration on subscriptions: Dodo applies a discount to every renewal unless subscription_cycles is set.
+            // In Paddle, recur=false means the first payment only; maximum_recurring_intervals caps the billing periods.
+            const subscriptionCycles: number | null = !discount.recur
+                ? 1
+                : (discount.maximum_recurring_intervals ?? null);
+
             const transformedDiscount: DiscountToMigrate = {
                 code: discount.code,
                 name: discount.description || discount.code,
@@ -539,10 +621,16 @@ async function migrateDiscounts(apiKey: string, client: DodoPayments, brand_id: 
                 amount: discountValue,
                 usage_limit: discount.usage_limit || null,
                 expires_at: expiresAt,
+                restricted_to: restrictedTo,
+                subscription_cycles: subscriptionCycles,
                 brand_id: brand_id
             };
 
             discountsToMigrate.push(transformedDiscount);
+        }
+
+        if (alreadyMigratedCount > 0) {
+            logger.log(`${alreadyMigratedCount} discount(s) already exist in Dodo Payments and will be skipped`);
         }
 
         if (discountsToMigrate.length === 0) {
@@ -570,6 +658,8 @@ async function migrateDiscounts(apiKey: string, client: DodoPayments, brand_id: 
             logger.log(`   Value: ${value}`);
             logger.log(`   Usage Limit: ${usageLimit}`);
             logger.log(`   Expires: ${expiration}`);
+            logger.log(`   Applies to: ${discount.restricted_to ? `${discount.restricted_to.length} product(s)` : 'All products'}`);
+            logger.log(`   Subscription duration: ${discount.subscription_cycles ? `${discount.subscription_cycles} billing period(s)` : 'Every renewal'}`);
         });
 
         logger.log('\n=====================================');
@@ -674,6 +764,10 @@ async function migrateCustomers(apiKey: string, client: DodoPayments, brand_id: 
             addressesByCustomer.get(customerId)!.push(address);
         }
 
+        // Customers are matched by email, so customers that already exist in Dodo Payments are not created again
+        const existingCustomers = await mapCustomersByEmail(client);
+        let alreadyMigratedCount = 0;
+
         // Transform Paddle customers to Dodo format
         const customersToMigrate: CustomerToMigrate[] = [];
 
@@ -687,6 +781,11 @@ async function migrateCustomers(apiKey: string, client: DodoPayments, brand_id: 
             // Skip inactive customers
             if (customer.status !== 'active') {
                 logger.log(`Skipping inactive customer: ${customer.id}`);
+                continue;
+            }
+
+            if (existingCustomers.has(customer.email.trim().toLowerCase())) {
+                alreadyMigratedCount++;
                 continue;
             }
 
@@ -707,7 +806,8 @@ async function migrateCustomers(apiKey: string, client: DodoPayments, brand_id: 
 
             const transformedCustomer: CustomerToMigrate = {
                 email: customer.email,
-                ...(customer.name ? { name: customer.name } : {}),
+                // Dodo Payments requires a name, so a customer without one falls back to their email
+                name: customer.name || customer.email,
                 ...(addressBlock ? { address: addressBlock } : {}),
                 brand_id: brand_id,
                 metadata: {
@@ -718,6 +818,10 @@ async function migrateCustomers(apiKey: string, client: DodoPayments, brand_id: 
             };
 
             customersToMigrate.push(transformedCustomer);
+        }
+
+        if (alreadyMigratedCount > 0) {
+            logger.log(`${alreadyMigratedCount} customer(s) already exist in Dodo Payments (matched by email) and will be skipped`);
         }
 
         if (customersToMigrate.length === 0) {
