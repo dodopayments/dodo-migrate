@@ -270,6 +270,10 @@ function planProducts(product: GumroadProduct, brandId: string): { planned: Plan
 }
 
 async function confirm(message: string): Promise<boolean> {
+    if (!process.stdin.isTTY) {
+        logger.log('Non-interactive mode: proceeding automatically');
+        return true;
+    }
     const answer = await select({
         message,
         choices: [

@@ -59,6 +59,12 @@ async function repairLegacySubscriptionBilling(client: DodoPayments, plans: Plan
         logger.log(`${index + 1}. ${plan.name} (${plan.productId}) -> charge every ${plan.price.payment_frequency_count} ${plan.price.payment_frequency_interval.toLowerCase()}(s)`);
     });
 
+    // Repairing changes existing products, so it is never done without an explicit answer
+    if (!process.stdin.isTTY) {
+        logger.warn('Non-interactive mode: billing repair skipped. Run the migrator again in a terminal to fix these products.');
+        return;
+    }
+
     const repair = await select({
         message: 'Fix the billing frequency of these products in Dodo Payments?',
         choices: [
@@ -383,13 +389,18 @@ async function migrateProducts(stripe: Stripe, client: DodoPayments, brand_id: s
             logger.log(`${index + 1}. ${product.data.name} - ${product.data.price.currency} ${price.toFixed(2)} (${type}${billing})`);
         });
 
-        const migrateProducts = await select({
-            message: 'Proceed to create these products in Dodo Payments?',
-            choices: [
-                { name: 'Yes', value: 'yes' },
-                { name: 'No', value: 'no' }
-            ],
-        });
+        let migrateProducts = 'yes';
+        if (process.stdin.isTTY) {
+            migrateProducts = await select({
+                message: 'Proceed to create these products in Dodo Payments?',
+                choices: [
+                    { name: 'Yes', value: 'yes' },
+                    { name: 'No', value: 'no' }
+                ],
+            });
+        } else {
+            logger.log('Non-interactive mode: proceeding with products migration automatically');
+        }
 
         if (migrateProducts === 'yes') {
             for (const product of ProductsToMigrate) {
@@ -491,13 +502,18 @@ async function migrateCoupons(stripe: Stripe, client: DodoPayments, brand_id: st
             logger.log(`${index + 1}. ${coupon.name} (${coupon.code}) - ${coupon.amount / 100}% discount`);
         });
 
-        const migrateCoupons = await select({
-            message: 'Proceed to create these coupons in Dodo Payments?',
-            choices: [
-                { name: 'Yes', value: 'yes' },
-                { name: 'No', value: 'no' }
-            ],
-        });
+        let migrateCoupons = 'yes';
+        if (process.stdin.isTTY) {
+            migrateCoupons = await select({
+                message: 'Proceed to create these coupons in Dodo Payments?',
+                choices: [
+                    { name: 'Yes', value: 'yes' },
+                    { name: 'No', value: 'no' }
+                ],
+            });
+        } else {
+            logger.log('Non-interactive mode: proceeding with coupons migration automatically');
+        }
 
         if (migrateCoupons === 'yes') {
             for (const coupon of CouponsToMigrate) {
@@ -614,13 +630,18 @@ async function migrateCustomers(stripe: Stripe, client: DodoPayments, brand_id: 
             logger.log(`${index + 1}. ${customer.name || 'Unnamed'} (${customer.email || 'No email'})`);
         });
 
-        const migrateCustomers = await select({
-            message: 'Proceed to create these customers in Dodo Payments?',
-            choices: [
-                { name: 'Yes', value: 'yes' },
-                { name: 'No', value: 'no' }
-            ],
-        });
+        let migrateCustomers = 'yes';
+        if (process.stdin.isTTY) {
+            migrateCustomers = await select({
+                message: 'Proceed to create these customers in Dodo Payments?',
+                choices: [
+                    { name: 'Yes', value: 'yes' },
+                    { name: 'No', value: 'no' }
+                ],
+            });
+        } else {
+            logger.log('Non-interactive mode: proceeding with customers migration automatically');
+        }
 
         if (migrateCustomers === 'yes') {
             for (const customer of CustomersToMigrate) {

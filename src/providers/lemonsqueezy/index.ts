@@ -532,13 +532,20 @@ export default {
 
             // Ask the user for final confirmation before creating the products in Dodo Payments
             // Nothing to confirm when every product already exists in Dodo Payments
-            const migrateProducts = Products.length === 0 ? 'yes' : await select({
-                message: 'Proceed to create these products in Dodo Payments?',
-                choices: [
-                    { name: 'Yes', value: 'yes' },
-                    { name: 'No', value: 'no' }
-                ],
-            });
+            let migrateProducts = 'yes';
+            if (Products.length > 0) {
+                if (process.stdin.isTTY) {
+                    migrateProducts = await select({
+                        message: 'Proceed to create these products in Dodo Payments?',
+                        choices: [
+                            { name: 'Yes', value: 'yes' },
+                            { name: 'No', value: 'no' }
+                        ],
+                    });
+                } else {
+                    logger.log('Non-interactive mode: proceeding with products migration automatically');
+                }
+            }
 
             if (migrateProducts === 'yes') {
                 for (let product of Products) {
@@ -652,13 +659,18 @@ export default {
                 });
 
                 // Ask the user for final confirmation before creating the coupons in Dodo Payments
-                const migrateCoupons = await select({
-                    message: 'Proceed to create these coupons in Dodo Payments?',
-                    choices: [
-                        { name: 'Yes', value: 'yes' },
-                        { name: 'No', value: 'no' }
-                    ],
-                });
+                let migrateCoupons = 'yes';
+                if (process.stdin.isTTY) {
+                    migrateCoupons = await select({
+                        message: 'Proceed to create these coupons in Dodo Payments?',
+                        choices: [
+                            { name: 'Yes', value: 'yes' },
+                            { name: 'No', value: 'no' }
+                        ],
+                    });
+                } else {
+                    logger.log('Non-interactive mode: proceeding with coupons migration automatically');
+                }
 
                 if (migrateCoupons === 'yes') {
                     // Track migration results
@@ -720,13 +732,18 @@ export default {
 
             logger.log('Found ' + customers.data?.meta.page.total + ' customers in Lemon Squeezy');
 
-            const proceedCustomersMigration = await select({
-                message: 'Proceed to migrate customers to Dodo Payments?',
-                choices: [
-                    { name: 'Yes', value: 'yes' },
-                    { name: 'No', value: 'no' }
-                ],
-            });
+            let proceedCustomersMigration = 'yes';
+            if (process.stdin.isTTY) {
+                proceedCustomersMigration = await select({
+                    message: 'Proceed to migrate customers to Dodo Payments?',
+                    choices: [
+                        { name: 'Yes', value: 'yes' },
+                        { name: 'No', value: 'no' }
+                    ],
+                });
+            } else {
+                logger.log('Non-interactive mode: proceeding with customers migration automatically');
+            }
 
             if (proceedCustomersMigration === 'yes') {
                 // Customers from an earlier run are recognised by email, so running the tool again never creates duplicates.
@@ -929,13 +946,18 @@ export default {
                         logger.log(`${index + 1}. ${lk.display_key} - ${lk.customer_email} - ${limit} - Expires: ${expiry}${disabledLabel}`);
                     });
 
-                    const migrateLicenseKeysConfirm = await select({
-                        message: `Proceed to create ${licenseKeysToMigrate.length} license keys in Dodo Payments?`,
-                        choices: [
-                            { name: 'Yes', value: 'yes' },
-                            { name: 'No', value: 'no' }
-                        ],
-                    });
+                    let migrateLicenseKeysConfirm = 'yes';
+                    if (process.stdin.isTTY) {
+                        migrateLicenseKeysConfirm = await select({
+                            message: `Proceed to create ${licenseKeysToMigrate.length} license keys in Dodo Payments?`,
+                            choices: [
+                                { name: 'Yes', value: 'yes' },
+                                { name: 'No', value: 'no' }
+                            ],
+                        });
+                    } else {
+                        logger.log('Non-interactive mode: proceeding with license keys migration automatically');
+                    }
 
                     if (migrateLicenseKeysConfirm === 'yes') {
                         let lkSuccessCount = 0;
