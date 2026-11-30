@@ -3,7 +3,7 @@ import DodoPayments from 'dodopayments';
 import { select, checkbox, password } from '@inquirer/prompts';
 import { logger } from '../../utils/logger';
 import { getDodoCredentials, setupDodoClient, selectDodoBrand, mapMigratedProducts, listDiscountCodes, mapCustomersByEmail } from '../../utils/dodo';
-import { delay, retryWithBackoff, type LicenseKeyToMigrate } from '../../utils/common';
+import { delay, monthsToCycles, retryWithBackoff, type LicenseKeyToMigrate, type PlanInterval } from '../../utils/common';
 import { Product } from '@polar-sh/sdk/models/components/product.js';
 
 export default {
@@ -41,6 +41,12 @@ export default {
                 describe: 'Polar.sh Organization ID (if user has multiple orgs)',
                 type: 'string',
                 demandOption: false
+            })
+            .option('polar-server', {
+                describe: 'Polar.sh API to read from (default: production, or sandbox when POLAR_SERVER=sandbox is set)',
+                type: 'string',
+                choices: ['production', 'sandbox'],
+                demandOption: false
             });
     },
     handler: async (argv: any) => {
@@ -71,9 +77,11 @@ export default {
 
         const { apiKey: DODO_API_KEY, mode: MODE } = await getDodoCredentials(argv);
 
-        // Initialize Polar SDK with the access token
+        // Initialize Polar SDK with the access token, against production unless the sandbox is asked for
+        const server: 'production' | 'sandbox' = argv['polar-server'] ?? (process.env.POLAR_SERVER === 'sandbox' ? 'sandbox' : 'production');
         const polar = new Polar({
-            accessToken: PROVIDER_API_KEY
+            accessToken: PROVIDER_API_KEY,
+            server
         });
 
         // Verify Polar.sh connection and fetch available organizations
@@ -164,6 +172,7 @@ export default {
         let productIdMap = new Map<string, string>();
         let benefitToProductMap = new Map<string, string>();
         let customerIdMap = new Map<string, string>();
+        let polarProducts: Product[] | undefined;
 
         if (migrateTypes.includes('license_keys')) {
             if (!migrateTypes.includes('products') || !migrateTypes.includes('customers')) {
@@ -178,10 +187,11 @@ export default {
             if (result.completed) completedMigrations.push('products');
             productIdMap = result.idMap;
             benefitToProductMap = result.benefitToProductMap;
+            polarProducts = result.polarProducts;
         }
 
         if (migrateTypes.includes('discounts')) {
-            const completed = await migrateDiscounts(polar, client, organization_id, brand_id);
+            const completed = await migrateDiscounts(polar, client, organization_id, brand_id, polarProducts);
             if (completed) completedMigrations.push('discounts');
         }
 
@@ -220,33 +230,51 @@ interface ProductToMigrate {
     benefits: Array<{ description: string, type: 'license_keys' | string }>;
 }
 
-async function migrateProducts(polar: Polar, client: any, organization_id: string, brand_id: string): Promise<{ completed: boolean; idMap: Map<string, string>; benefitToProductMap: Map<string, string> }> {
+async function fetchPolarProducts(polar: Polar, organization_id: string): Promise<Product[]> {
+    const products: Product[] = [];
+    let page = 1;
+    let hasMore = true;
+    while (hasMore) {
+        await delay(200);
+        const response = await retryWithBackoff(
+            () => polar.products.list({ organizationId: organization_id, page }),
+            { label: 'polar.products.list' }
+        );
+        if (response.result?.items?.length) {
+            products.push(...response.result.items);
+        }
+        const pagination = response.result?.pagination;
+        hasMore = pagination ? page < pagination.maxPage : false;
+        page++;
+    }
+    return products;
+}
+
+const toPlanInterval = (interval: string): PlanInterval => (interval === 'month' || interval === 'year' ? interval : 'other');
+
+/** Billing intervals of a Polar product's active recurring prices (one-time prices have none) */
+function planIntervals(product: Product): PlanInterval[] {
+    const recurring = (product.prices || []).filter((price: any) => !price.isArchived && price.type === 'recurring').map((price: any) => price.recurringInterval);
+    const intervals = recurring.length > 0 ? recurring : product.recurringInterval ? [product.recurringInterval] : [];
+    return intervals.map(toPlanInterval);
+}
+
+type ProductsResult = { completed: boolean; idMap: Map<string, string>; benefitToProductMap: Map<string, string>; polarProducts?: Product[] };
+
+async function migrateProducts(polar: Polar, client: any, organization_id: string, brand_id: string): Promise<ProductsResult> {
     logger.log('\n=== Starting Products Migration ===');
     const idMap = new Map<string, string>();
     const benefitToProductMap = new Map<string, string>();
+    let polarProducts: Product[] | undefined;
 
     try {
         logger.log('Fetching products from Polar.sh...');
-        const products: Product[] = [];
-        let page = 1;
-        let hasMore = true;
-        while (hasMore) {
-            await delay(200);
-            const response = await retryWithBackoff(
-                () => polar.products.list({ organizationId: organization_id, page }),
-                { label: 'polar.products.list' }
-            );
-            if (response.result?.items?.length) {
-                products.push(...response.result.items);
-            }
-            const pagination = response.result?.pagination;
-            hasMore = pagination ? page < pagination.maxPage : false;
-            page++;
-        }
+        const products = await fetchPolarProducts(polar, organization_id);
+        polarProducts = products;
 
         if (products.length === 0) {
             logger.log('No products found in Polar.sh. Skipping products migration.');
-            return { completed: false, idMap, benefitToProductMap };
+            return { completed: false, idMap, benefitToProductMap, polarProducts };
         }
 
         logger.log(`Found ${products.length} products to migrate`);
@@ -408,7 +436,7 @@ async function migrateProducts(polar: Polar, client: any, organization_id: strin
 
         if (productsToMigrate.length === 0) {
             logger.log('No compatible products found to migrate.');
-            return { completed: false, idMap, benefitToProductMap };
+            return { completed: false, idMap, benefitToProductMap, polarProducts };
         }
 
         // Show preview of products that will be migrated
@@ -453,7 +481,7 @@ async function migrateProducts(polar: Polar, client: any, organization_id: strin
 
         if (shouldProceed !== 'yes') {
             logger.log('Products migration cancelled by user.');
-            return { completed: false, idMap, benefitToProductMap };
+            return { completed: false, idMap, benefitToProductMap, polarProducts };
         }
 
         logger.log('\n[LOG] Starting products migration...');
@@ -486,10 +514,10 @@ async function migrateProducts(polar: Polar, client: any, organization_id: strin
         if (errorCount > 0) {
             logger.warn(`Errors encountered: ${errorCount}`);
         }
-        return { completed: true, idMap, benefitToProductMap };
+        return { completed: true, idMap, benefitToProductMap, polarProducts };
     } catch (error: any) {
         logger.error('Failed to migrate products!', error.message);
-        return { completed: false, idMap, benefitToProductMap };
+        return { completed: false, idMap, benefitToProductMap, polarProducts };
     }
 }
 
@@ -498,7 +526,7 @@ interface DiscountToMigrate {
     [key: string]: any; // Using any to match Stripe provider pattern
 }
 
-async function migrateDiscounts(polar: Polar, client: DodoPayments, organization_id: string, brand_id: string): Promise<boolean> {
+async function migrateDiscounts(polar: Polar, client: DodoPayments, organization_id: string, brand_id: string, polarProducts?: Product[]): Promise<boolean> {
     logger.log('\n[LOG] === Starting Discounts Migration ===');
 
     try {
@@ -540,6 +568,14 @@ async function migrateDiscounts(polar: Polar, client: DodoPayments, organization
         const existingCodes = await listDiscountCodes(client);
         let alreadyMigratedCount = 0;
 
+        // A repeating discount lasts a number of months, but Dodo counts billing periods. Converting needs the billing
+        // intervals of the Polar products it applies to, so fetch them when products were not migrated in this run.
+        const hasRepeatingDiscounts = discounts.some((d: any) => d.duration === 'repeating');
+        const sourceProducts = hasRepeatingDiscounts ? polarProducts ?? await fetchPolarProducts(polar, organization_id) : [];
+        const intervalsByPolarProduct = new Map(sourceProducts.map((p) => [p.id, planIntervals(p)]));
+        // Shown in the preview for repeating discounts on a mix of monthly and yearly plans
+        const cycleWarnings = new Map<string, string>();
+
         for (const discount of discounts) {
             // Skip discounts that have already expired
             if (discount.endsAt && new Date(discount.endsAt) < new Date()) {
@@ -562,8 +598,10 @@ async function migrateDiscounts(polar: Polar, client: DodoPayments, organization
             }
 
             // Duration on subscriptions: Dodo applies a discount to every renewal unless subscription_cycles is set.
-            // Mapped the same way as the Lemon Squeezy provider: once -> 1 cycle, repeating -> one cycle per month, forever -> no limit.
+            // once -> 1 cycle, forever -> no limit, repeating -> months converted to billing periods of the plans it applies to
+            // (yearly-only plans: one per started year; monthly or mixed: one per month, mixed with a preview warning).
             let subscriptionCycles: number | null = null;
+            let cycleWarning: string | undefined;
             if (discount.duration === 'once') {
                 subscriptionCycles = 1;
             } else if (discount.duration === 'repeating') {
@@ -572,7 +610,14 @@ async function migrateDiscounts(polar: Polar, client: DodoPayments, organization
                     logger.warn(`Skipping discount "${discount.code}" - invalid durationInMonths (${durationInMonths})`);
                     continue;
                 }
-                subscriptionCycles = durationInMonths;
+                // Restricted: the intervals of those products (falling back to the interval Polar lists on the discount's
+                // product); unrestricted: the intervals of every Polar product
+                const intervals: PlanInterval[] = Array.isArray(discount.products) && discount.products.length > 0
+                    ? discount.products.flatMap((p: any) => intervalsByPolarProduct.get(p.id) ?? (p.recurringInterval ? [toPlanInterval(p.recurringInterval)] : []))
+                    : [...intervalsByPolarProduct.values()].flat();
+                const converted = monthsToCycles(durationInMonths, intervals);
+                subscriptionCycles = converted.cycles;
+                cycleWarning = converted.warning;
             }
 
             // Skip discounts without code
@@ -623,6 +668,7 @@ async function migrateDiscounts(polar: Polar, client: DodoPayments, organization
                 subscription_cycles: subscriptionCycles,
                 brand_id: brand_id
             };
+            if (cycleWarning) cycleWarnings.set(discount.code, cycleWarning);
 
             discountsToMigrate.push(transformedDiscount);
         }
@@ -659,6 +705,10 @@ async function migrateDiscounts(polar: Polar, client: DodoPayments, organization
             logger.log(`   Expires: ${expiration}`);
             logger.log(`   Applies to: ${discount.restricted_to ? `${discount.restricted_to.length} product(s)` : 'All products'}`);
             logger.log(`   Subscription duration: ${discount.subscription_cycles ? `${discount.subscription_cycles} billing period(s)` : 'Every renewal'}`);
+            const cycleWarning = cycleWarnings.get(discount.code);
+            if (cycleWarning) {
+                logger.log(`   ${cycleWarning}`);
+            }
         });
 
         logger.log('\n=====================================');
