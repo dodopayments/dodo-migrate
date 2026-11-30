@@ -90,21 +90,22 @@ dodo-migrate polar \
 
 **What's Migrated:**
 - Discount codes
-- Percentage and fixed amount discounts
+- Percentage discounts
 - Usage limits (max redemptions)
 - Expiration dates
 - Discount names
+- Product restrictions
+- Duration on subscriptions (once/repeating/forever)
 
 **Transformations:**
 - Polar basis points → Percentage (2000 basis points → 20%)
-- Fixed amounts preserved with currency
 - Expiration dates converted to ISO 8601 format
+- Product restrictions → the Dodo Payments products migrated from those Polar products
+- Duration → billing periods: once → 1, repeating → one per month of `durationInMonths`, forever → every renewal
 
 **Limitations:**
-- ⚠️ **Product restrictions not migrated**
-  - Discounts restricted to specific products will be created without restrictions
-  - Warning logged during migration
-- Discount duration types (once/repeating/forever) → Only expiration date migrated
+- Fixed amount discounts are skipped with a warning
+- Discounts restricted to products that have not been migrated yet are skipped with a warning, so migrate products first
 - Expired discounts automatically skipped
 
 ### ✅ Customers

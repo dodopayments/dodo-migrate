@@ -64,6 +64,8 @@ dodo-migrate paddle --migrate-types=customers,products
 - Discount names and codes
 - Percentage discounts (flat amount discounts are skipped)
 - Usage limits and expiration dates
+- Product restrictions: a discount restricted to specific Paddle products or prices only applies to the Dodo Payments products migrated from them. Restricted discounts whose products have not been migrated yet are skipped with a warning, so migrate products first.
+- Duration on subscriptions: discounts that don't recur apply to the first billing period only, and `maximum_recurring_intervals` becomes the number of billing periods
 - Active discounts only
 
 **Customers:**
