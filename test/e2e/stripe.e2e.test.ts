@@ -1,5 +1,6 @@
 /**
- * Stripe (test mode) -> Dodo. Seeds RUN-tagged products (monthly, yearly, one-time), two percentage coupons and a customer.
+ * Stripe (test mode) -> Dodo. Seeds RUN-tagged products (monthly, monthly with a 14-day trial, yearly, one-time), two
+ * percentage coupons and a customer.
  * Stripe coupons carry no subscription duration or product restriction into Dodo by design of the provider, so those two
  * fields are reported as findings rather than failures.
  */
@@ -24,19 +25,20 @@ async function seed(into: Partial<Seed>): Promise<void> {
     const s = stripe();
     into.productIds = [];
     into.priceIds = [];
-    const make = async (name: string, amount: number, interval?: 'month' | 'year') => {
+    const make = async (name: string, amount: number, interval?: 'month' | 'year', trialDays?: number) => {
         const product = await s.products.create({ name, description: `dodo-migrate E2E ${RUN}` });
         into.productIds!.push(product.id);
         const price = await s.prices.create({
             product: product.id,
             currency: 'usd',
             unit_amount: amount,
-            ...(interval ? { recurring: { interval } } : {}),
+            ...(interval ? { recurring: { interval, ...(trialDays ? { trial_period_days: trialDays } : {}) } } : {}),
         });
         into.priceIds!.push(price.id);
         return product.id;
     };
     await make(`${RUN} Stripe monthly`, 900, 'month');
+    await make(`${RUN} Stripe trial`, 1200, 'month', 14);
     into.yearlyProductId = await make(`${RUN} Stripe yearly`, 9000, 'year');
     await make(`${RUN} Stripe ebook`, 500);
     into.couponOnce = (await s.coupons.create({ id: `${RUN}S20`, name: `${RUN} 20% once`, percent_off: 20, duration: 'once' })).id;
@@ -83,8 +85,9 @@ providerE2E<Seed>({
     }),
     verify: (s, snap, checks) => {
         const name = (p: { name?: string | null }) => p.name;
-        checks.equal('products migrated', snap.products.length, 3);
-        checkRecurring(checks, 'monthly', byText(snap.products, name, 'Stripe monthly'), { price: 900, currency: 'USD', interval: 'Month' });
+        checks.equal('products migrated', snap.products.length, 4);
+        checkRecurring(checks, 'monthly', byText(snap.products, name, 'Stripe monthly'), { price: 900, currency: 'USD', interval: 'Month', trialDays: 0 });
+        checkRecurring(checks, 'monthly with trial', byText(snap.products, name, 'Stripe trial'), { price: 1200, currency: 'USD', interval: 'Month', trialDays: 14 });
         checkRecurring(checks, 'yearly', byText(snap.products, name, 'Stripe yearly'), { price: 9000, currency: 'USD', interval: 'Year' });
         checkOneTime(checks, 'ebook', byText(snap.products, name, 'Stripe ebook'), { price: 500, currency: 'USD' });
         const yearlyId = byText(snap.products, name, 'Stripe yearly')?.product_id ?? 'missing';

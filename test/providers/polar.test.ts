@@ -316,3 +316,32 @@ describe('polar: pagination', () => {
         expect(dodo.products.map((p) => p.metadata.polar_product_id)).toEqual(['p1', 'p2', 'p3']);
     }, POLAR_TIMEOUT);
 });
+
+describe('polar: free trials', () => {
+    test('converts the product trial to days on its subscription prices', async () => {
+        polarFake.reset({
+            products: [
+                { ...monthlyProduct('trial_weeks'), trialInterval: 'week', trialIntervalCount: 2 },
+                { ...yearlyProduct('trial_month'), trialInterval: 'month', trialIntervalCount: 1 },
+                { ...monthlyProduct('no_trial'), trialInterval: null, trialIntervalCount: null }
+            ]
+        });
+
+        const result = await runHandler(polarProvider.handler, argv('products'));
+
+        const trialOf = (name: string) => (dodo.products.find((p) => p.name === name)?.price as any)?.trial_period_days ?? 0;
+        expect(trialOf('Product trial_weeks')).toBe(14);
+        expect(trialOf('Product trial_month')).toBe(30);
+        expect(trialOf('Product no_trial')).toBe(0);
+        expect(result.output).toContain('Free trial: 14 days');
+    }, POLAR_TIMEOUT);
+
+    test('skips a plan whose trial cannot be converted instead of dropping the trial', async () => {
+        polarFake.reset({ products: [{ ...monthlyProduct('odd_trial'), trialInterval: 'fortnight', trialIntervalCount: 1 }] });
+
+        const result = await runHandler(polarProvider.handler, argv('products'));
+
+        expect(dodo.products.find((p) => p.name === 'Product odd_trial')).toBeUndefined();
+        expect(result.output).toContain("can't be converted to days");
+    }, POLAR_TIMEOUT);
+});

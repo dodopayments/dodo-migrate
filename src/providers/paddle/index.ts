@@ -2,13 +2,7 @@ import DodoPayments from 'dodopayments';
 import { select, checkbox, password } from '@inquirer/prompts';
 import { logger } from '../../utils/logger';
 import { getDodoCredentials, setupDodoClient, selectDodoBrand, mapMigratedProducts, listDiscountCodes, mapCustomersByEmail } from '../../utils/dodo';
-
-const DAYS_PER_TRIAL_INTERVAL: Record<string, number> = {
-    day: 1,
-    week: 7,
-    month: 30,
-    year: 365
-};
+import { trialPeriodDays } from '../../utils/common';
 
 /**
  * Converts a Paddle price's trial_period ({ interval, frequency }) to days.
@@ -16,9 +10,7 @@ const DAYS_PER_TRIAL_INTERVAL: Record<string, number> = {
  */
 function paddleTrialDays(trialPeriod: { interval?: string; frequency?: number } | null | undefined): number | null {
     if (!trialPeriod) return 0;
-    const daysPerInterval = trialPeriod.interval ? DAYS_PER_TRIAL_INTERVAL[trialPeriod.interval] : undefined;
-    if (!daysPerInterval || typeof trialPeriod.frequency !== 'number' || trialPeriod.frequency <= 0) return null;
-    return trialPeriod.frequency * daysPerInterval;
+    return trialPeriodDays(trialPeriod.interval ?? null, trialPeriod.frequency ?? null) || null;
 }
 
 // Helper function to make Paddle API requests

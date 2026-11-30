@@ -305,6 +305,10 @@ async function migrateProducts(stripe: Stripe, client: DodoPayments, brand_id: s
                     };
                     const paymentFrequencyInterval = intervalMap[interval];
 
+                    // Keep the free trial. Without it, subscribers to a trial plan would be charged on the first day.
+                    // Stripe stores it on the price in days, which is what Dodo takes.
+                    const trialPeriodDays = price.recurring?.trial_period_days ?? 0;
+
                     ProductsToMigrate.push({
                         type: 'subscription_product',
                         data: {
@@ -326,7 +330,8 @@ async function migrateProducts(stripe: Stripe, client: DodoPayments, brand_id: s
                                 // (Previously both counts were 240 with the billing interval, which charged monthly plans
                                 // once every 240 months and made yearly plans fail with "cannot exceed 20 years".)
                                 subscription_period_interval: 'Year',
-                                subscription_period_count: 20
+                                subscription_period_count: 20,
+                                ...(trialPeriodDays > 0 ? { trial_period_days: trialPeriodDays } : {})
                             },
                             brand_id: brand_id,
                             metadata: {
@@ -386,7 +391,8 @@ async function migrateProducts(stripe: Stripe, client: DodoPayments, brand_id: s
             const price = product.data.price.price / 100;
             const type = product.type === 'one_time_product' ? 'One Time' : 'Subscription';
             const billing = product.type === 'subscription_product' ? ` (${product.data.price.billing_period})` : '';
-            logger.log(`${index + 1}. ${product.data.name} - ${product.data.price.currency} ${price.toFixed(2)} (${type}${billing})`);
+            const trial = product.data.price.trial_period_days ? `, ${product.data.price.trial_period_days}-day free trial` : '';
+            logger.log(`${index + 1}. ${product.data.name} - ${product.data.price.currency} ${price.toFixed(2)} (${type}${billing}${trial})`);
         });
 
         let migrateProducts = 'yes';
