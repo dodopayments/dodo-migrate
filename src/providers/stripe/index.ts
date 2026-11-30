@@ -470,7 +470,7 @@ async function migrateCoupons(stripe: Stripe, client: DodoPayments, brand_id: st
                     code: coupon.id,
                     name: coupon.name || coupon.id,
                     type: 'percentage',
-                    amount: coupon.percent_off * 100, // Convert: 15 -> 1500, 20 -> 2000, etc.
+                    amount: Math.round(coupon.percent_off * 100), // 15 -> 1500; rounded so 19.9 -> 1990, not 1989.999...
                     usage_limit: coupon.max_redemptions || null,
                     expires_at: coupon.redeem_by ? new Date(coupon.redeem_by * 1000).toISOString() : null,
                     brand_id: brand_id,

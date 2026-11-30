@@ -421,9 +421,7 @@ describe('stripe', () => {
             expect(dodo.discounts.map(({ type, amount }) => ({ type, amount }))).toEqual([{ type: 'percentage', amount: basisPoints }]);
         });
 
-        // BUG: percent_off * 100 is sent unrounded, so a percentage such as 19.9 becomes 1989.9999999999998 basis points,
-        // which Dodo Payments rejects (the amount must be a whole number) and the coupon is not migrated.
-        test.skip('creates a 19.9% off coupon as a percentage discount of 1990 basis points', async () => {
+        test('creates a 19.9% off coupon as a percentage discount of 1990 basis points', async () => {
             stripeFake.reset({ coupons: [coupon('PERCENT', { percent_off: 19.9 })] });
 
             await migrate(dodo, 'coupons');
