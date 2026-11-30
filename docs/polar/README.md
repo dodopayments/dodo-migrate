@@ -155,7 +155,7 @@ Add `--polar-server=sandbox` to read from the [Polar sandbox](https://sandbox.po
 - `expires_at` → direct mapping (ISO 8601, null = perpetual)  
 
 **Limitations:**
-- ⚠️ **Revoked/disabled keys are skipped** (only `"granted"` status keys are migrated)
+- ⚠️ **Revoked keys are skipped**; disabled keys are migrated and then disabled in Dodo Payments
 - License key activations (device instances) are not migrated — customers will need to re-activate
 - Keys without a resolvable product or customer mapping are skipped with a warning
 - Usage counts (`usage`, `limit_usage`) are not migrated (Dodo tracks activations, not usage)
