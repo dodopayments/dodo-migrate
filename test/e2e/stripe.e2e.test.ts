@@ -1,8 +1,6 @@
 /**
  * Stripe (test mode) -> Dodo. Seeds RUN-tagged products (monthly, monthly with a 14-day trial, yearly, one-time), two
- * percentage coupons and a customer.
- * Stripe coupons carry no subscription duration or product restriction into Dodo by design of the provider, so those two
- * fields are reported as findings rather than failures.
+ * percentage coupons (once, and repeating for 3 months on the yearly product only), a fixed-amount coupon and a customer.
  */
 import Stripe from 'stripe';
 import { RUN, providerKey, runEmail } from './env';
@@ -15,6 +13,7 @@ type Seed = {
     yearlyProductId: string;
     couponOnce: string;
     couponRepeating: string;
+    couponFlat: string;
     customerId: string;
     customerEmail: string;
 };
@@ -51,6 +50,7 @@ async function seed(into: Partial<Seed>): Promise<void> {
         max_redemptions: 10,
         applies_to: { products: [into.yearlyProductId] },
     })).id;
+    into.couponFlat = (await s.coupons.create({ id: `${RUN}S5USD`, name: `${RUN} 5 USD off`, amount_off: 500, currency: 'usd', duration: 'forever' })).id;
     into.customerEmail = runEmail('stripe');
     into.customerId = (await s.customers.create({ email: into.customerEmail, name: `${RUN} Stripe Customer` })).id;
 }
@@ -67,7 +67,7 @@ async function cleanupStripe(seed: Partial<Seed>): Promise<string[]> {
     };
     for (const id of seed.priceIds ?? []) await attempt(`deactivate price ${id}`, () => s.prices.update(id, { active: false }));
     for (const id of seed.productIds ?? []) await attempt(`deactivate product ${id}`, () => s.products.update(id, { active: false }));
-    for (const id of [seed.couponOnce, seed.couponRepeating]) if (id) await attempt(`delete coupon ${id}`, () => s.coupons.del(id));
+    for (const id of [seed.couponOnce, seed.couponRepeating, seed.couponFlat]) if (id) await attempt(`delete coupon ${id}`, () => s.coupons.del(id));
     if (seed.customerId) await attempt(`delete customer ${seed.customerId}`, () => s.customers.del(seed.customerId));
     return errors;
 }
@@ -93,10 +93,13 @@ providerE2E<Seed>({
         const yearlyId = byText(snap.products, name, 'Stripe yearly')?.product_id ?? 'missing';
         const code = (d: { code: string }) => d.code;
         checkDiscount(checks, 'once coupon', byText(snap.discounts, code, s.couponOnce), {
-            amount: 2000, cycles: 1, restrictedTo: [], usageLimit: null, knownGaps: ['cycles'],
+            amount: 2000, cycles: 1, restrictedTo: [], usageLimit: null,
         });
         checkDiscount(checks, 'repeating coupon', byText(snap.discounts, code, s.couponRepeating), {
-            amount: 1500, cycles: 1, restrictedTo: [yearlyId], usageLimit: 10, knownGaps: ['cycles', 'restrictedTo'],
+            amount: 1500, cycles: 1, restrictedTo: [yearlyId], usageLimit: 10,
+        });
+        checkDiscount(checks, 'fixed-amount coupon', byText(snap.discounts, code, s.couponFlat), {
+            type: 'flat', amount: 500, currencyOptions: [['USD', 500, true]], cycles: null, restrictedTo: [], usageLimit: null,
         });
         checks.equal('customer', snap.customers.map((c) => [c.email.toLowerCase(), c.name]), [[s.customerEmail, `${RUN} Stripe Customer`]]);
     },

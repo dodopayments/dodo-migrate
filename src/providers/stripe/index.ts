@@ -2,7 +2,7 @@ import Stripe from 'stripe';
 import DodoPayments from 'dodopayments';
 import { input, select, checkbox } from '@inquirer/prompts';
 import { logger } from '../../utils/logger';
-import { delay, retryWithBackoff } from '../../utils/common';
+import { delay, monthsToCycles, retryWithBackoff, type PlanInterval } from '../../utils/common';
 import { getDodoCredentials, setupDodoClient, selectDodoBrand } from '../../utils/dodo';
 import type { CustomerCreateParams } from 'dodopayments/resources/customers';
 import type { Price, ProductListResponse } from 'dodopayments/resources/products';
@@ -435,8 +435,10 @@ async function migrateCoupons(stripe: Stripe, client: DodoPayments, brand_id: st
     logger.log('\nStarting coupons migration...');
 
     try {
+        // applies_to and currency_options are only returned when expanded
         const coupons = await listAllStripe(stripe.coupons.list({
-            limit: STRIPE_PAGE_SIZE
+            limit: STRIPE_PAGE_SIZE,
+            expand: ['data.applies_to', 'data.currency_options']
         }));
 
         if (coupons.length === 0) {
@@ -454,6 +456,29 @@ async function migrateCoupons(stripe: Stripe, client: DodoPayments, brand_id: st
         );
         let alreadyMigratedCount = 0;
 
+        // Stripe coupons can be limited to products and to a number of months. Look up the Dodo products migrated from
+        // Stripe (stamped with stripe_product_id) and their billing intervals, so the coupon keeps both limits instead of
+        // applying to every product, on every renewal.
+        const dodoIdsByStripeProduct = new Map<string, string[]>();
+        const intervalsByStripeProduct = new Map<string, PlanInterval[]>();
+        const needsProducts = coupons.some((c) => (c.applies_to?.products?.length ?? 0) > 0 || c.duration === 'repeating');
+        if (needsProducts) {
+            const dodoProducts = await listAllDodo(client.products.list({ brand_id, page_number: 0, page_size: DODO_PAGE_SIZE }));
+            for (const product of dodoProducts) {
+                const stripeProductId = product.metadata?.stripe_product_id;
+                if (!stripeProductId) continue;
+                const key = String(stripeProductId);
+                dodoIdsByStripeProduct.set(key, [...(dodoIdsByStripeProduct.get(key) ?? []), product.product_id]);
+                const price = product.price_detail as { type?: string; payment_frequency_interval?: string } | undefined;
+                if (price?.type === 'recurring_price') {
+                    const interval: PlanInterval = price.payment_frequency_interval === 'Month' ? 'month' : price.payment_frequency_interval === 'Year' ? 'year' : 'other';
+                    intervalsByStripeProduct.set(key, [...(intervalsByStripeProduct.get(key) ?? []), interval]);
+                }
+            }
+        }
+        // Shown in the preview for repeating coupons on a mix of monthly and yearly plans
+        const cycleWarnings = new Map<string, string>();
+
         const CouponsToMigrate: any[] = [];
 
         for (const coupon of coupons) {
@@ -468,26 +493,74 @@ async function migrateCoupons(stripe: Stripe, client: DodoPayments, brand_id: st
                 continue;
             }
 
-            // Dodo Payments only supports percentage discounts
-            // Note: Stripe stores percent_off as integer (15 for 15%)
-            // Dodo Payments expects amount multiplied by 100 (1500 for 15%)
+            // Product restrictions: keep them, or skip the coupon if none of its products have been migrated yet
+            const restrictedProducts = coupon.applies_to?.products ?? [];
+            let restrictedTo: string[] | null = null;
+            if (restrictedProducts.length > 0) {
+                const ids = new Set(restrictedProducts.flatMap((id) => dodoIdsByStripeProduct.get(id) ?? []));
+                if (ids.size === 0) {
+                    logger.warn(`Skipping coupon ${coupon.id} - it is restricted to specific products, none of which have been migrated to Dodo Payments yet. Migrate products first so the restriction can be kept.`);
+                    continue;
+                }
+                restrictedTo = [...ids];
+            }
+
+            // Duration on subscriptions: Dodo applies a discount to every renewal unless subscription_cycles is set.
+            // once -> 1 cycle, forever -> no limit, repeating -> months converted to billing periods of the plans it applies to.
+            let subscriptionCycles: number | null = null;
+            if (coupon.duration === 'once') {
+                subscriptionCycles = 1;
+            } else if (coupon.duration === 'repeating') {
+                const months = coupon.duration_in_months;
+                if (typeof months !== 'number' || months <= 0) {
+                    logger.warn(`Skipping coupon ${coupon.id} - invalid duration_in_months (${months})`);
+                    continue;
+                }
+                const intervals = restrictedProducts.length > 0
+                    ? restrictedProducts.flatMap((id) => intervalsByStripeProduct.get(id) ?? [])
+                    : [...intervalsByStripeProduct.values()].flat();
+                const converted = monthsToCycles(months, intervals);
+                subscriptionCycles = converted.cycles;
+                if (converted.warning) cycleWarnings.set(coupon.id, converted.warning);
+            }
+
+            const common = {
+                code: coupon.id,
+                name: coupon.name || coupon.id,
+                usage_limit: coupon.max_redemptions || null,
+                expires_at: coupon.redeem_by ? new Date(coupon.redeem_by * 1000).toISOString() : null,
+                restricted_to: restrictedTo,
+                subscription_cycles: subscriptionCycles,
+                brand_id: brand_id,
+                metadata: {
+                    stripe_coupon_id: coupon.id,
+                    migrated_from: 'stripe'
+                }
+            };
+
             if (coupon.percent_off) {
+                // Stripe stores percent_off as a percentage (15 for 15%); Dodo Payments takes basis points (1500)
                 CouponsToMigrate.push({
-                    code: coupon.id,
-                    name: coupon.name || coupon.id,
+                    ...common,
                     type: 'percentage',
-                    amount: Math.round(coupon.percent_off * 100), // 15 -> 1500; rounded so 19.9 -> 1990, not 1989.999...
-                    usage_limit: coupon.max_redemptions || null,
-                    expires_at: coupon.redeem_by ? new Date(coupon.redeem_by * 1000).toISOString() : null,
-                    brand_id: brand_id,
-                    metadata: {
-                        stripe_coupon_id: coupon.id,
-                        migrated_from: 'stripe'
-                    }
+                    amount: Math.round(coupon.percent_off * 100) // 15 -> 1500; rounded so 19.9 -> 1990, not 1989.999...
                 });
-            } else if (coupon.amount_off) {
-                logger.warn(`Skipping coupon ${coupon.id} (${coupon.name || coupon.id}) - Dodo Payments only supports percentage discounts, not fixed amount discounts`);
-                continue;
+            } else if (coupon.amount_off && coupon.currency) {
+                // A fixed amount off becomes a Dodo flat discount. The deduction goes in currency_options (in the
+                // currency's smallest unit, like Stripe's amount_off): the coupon's currency is the default row, and any
+                // other currencies the coupon defines get their own row.
+                const currencyOptions = [
+                    { currency: coupon.currency.toUpperCase(), is_default: true, max_amount_possible: coupon.amount_off },
+                    ...Object.entries(coupon.currency_options ?? {})
+                        .filter(([currency, option]) => currency !== coupon.currency && option?.amount_off)
+                        .map(([currency, option]) => ({ currency: currency.toUpperCase(), max_amount_possible: option.amount_off }))
+                ];
+                CouponsToMigrate.push({
+                    ...common,
+                    type: 'flat',
+                    amount: coupon.amount_off,
+                    currency_options: currencyOptions
+                });
             } else {
                 logger.warn(`Skipping coupon ${coupon.id} - no discount value found`);
                 continue;
@@ -505,7 +578,13 @@ async function migrateCoupons(stripe: Stripe, client: DodoPayments, brand_id: st
 
         logger.log('\nThese are the coupons to be migrated:');
         CouponsToMigrate.forEach((coupon, index) => {
-            logger.log(`${index + 1}. ${coupon.name} (${coupon.code}) - ${coupon.amount / 100}% discount`);
+            const value = coupon.type === 'flat'
+                ? coupon.currency_options.map((o: any) => `${o.currency} ${(o.max_amount_possible / 100).toFixed(2)}`).join(' / ') + ' off'
+                : `${coupon.amount / 100}% discount`;
+            const appliesTo = coupon.restricted_to ? `${coupon.restricted_to.length} product(s)` : 'all products';
+            const duration = coupon.subscription_cycles ? `${coupon.subscription_cycles} billing period(s)` : 'every renewal';
+            const warning = cycleWarnings.get(coupon.code);
+            logger.log(`${index + 1}. ${coupon.name} (${coupon.code}) - ${value}, applies to ${appliesTo}, ${duration}${warning ? ` ${warning}` : ''}`);
         });
 
         let migrateCoupons = 'yes';

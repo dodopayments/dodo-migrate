@@ -82,8 +82,12 @@ export function checkOneTime(checks: Checks, label: string, product: ProductLike
 }
 
 export type DiscountExpectation = {
-    /** basis points */
+    /** Defaults to 'percentage' */
+    type?: 'percentage' | 'flat';
+    /** basis points for percentage discounts; at least 1 for flat ones (the deduction is in currencyOptions) */
     amount: number;
+    /** flat discounts: [currency, deduction in the smallest unit, is default] */
+    currencyOptions?: [string, number, boolean][];
     cycles: number | null;
     restrictedTo: string[];
     usageLimit: number | null;
@@ -94,8 +98,13 @@ export type DiscountExpectation = {
 export function checkDiscount(checks: Checks, label: string, discount: DiscountLike | undefined, want: DiscountExpectation): void {
     checks.with(label, discount, (d) => {
         const gap = (field: 'cycles' | 'restrictedTo') => (want.knownGaps?.includes(field) ? checks.finding.bind(checks) : checks.equal.bind(checks));
-        checks.equal(`${label}: type`, d.type, 'percentage');
-        checks.equal(`${label}: amount (basis points)`, d.amount, want.amount);
+        checks.equal(`${label}: type`, d.type, want.type ?? 'percentage');
+        checks.equal(`${label}: amount`, d.amount, want.amount);
+        if (want.currencyOptions) {
+            const rows = ((d as { currency_options?: { currency: string; max_amount_possible: number | null; is_default: boolean }[] }).currency_options ?? [])
+                .map((o) => [o.currency, o.max_amount_possible, o.is_default]);
+            checks.equal(`${label}: currency_options`, rows, want.currencyOptions);
+        }
         gap('cycles')(`${label}: subscription_cycles`, d.subscription_cycles ?? null, want.cycles);
         gap('restrictedTo')(`${label}: restricted_to`, [...d.restricted_to].sort(), [...want.restrictedTo].sort());
         checks.equal(`${label}: usage_limit`, d.usage_limit ?? null, want.usageLimit);

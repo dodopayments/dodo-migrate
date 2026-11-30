@@ -36,8 +36,8 @@ interval, 20-year subscription period, trial), discounts (basis points, `subscri
 - Lemon Squeezy products cannot be created through the API: the spec uses the persistent test-mode products
   `E2E LS monthly`, `E2E LS yearly` (license keys) and `E2E LS ebook` in store "Test 2" and never deletes them. It is
   skipped with a reason if they are missing.
-- Values a provider does not carry over by design are printed as `FINDING:` and do not fail the run (today: Stripe
-  coupons lose their duration and product restriction).
+- Values a provider does not carry over by design are printed as `FINDING:` and do not fail the run (`knownGaps` in
+  `checkDiscount`; none today).
 
 ## Browser (Creem and Lemon Squeezy license keys)
 

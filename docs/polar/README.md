@@ -103,6 +103,7 @@ Add `--polar-server=sandbox` to read from the [Polar sandbox](https://sandbox.po
 
 **Transformations:**
 - Polar basis points → Percentage (2000 basis points → 20%)
+- Fixed amount discounts → flat discounts in the discount's currency
 - Expiration dates converted to ISO 8601 format
 - Product restrictions → the Dodo Payments products migrated from those Polar products
 - Duration → billing periods: once → 1, forever → every renewal, repeating → depends on the plans the discount applies to (the products it is restricted to, or every Polar product when unrestricted):
@@ -111,7 +112,6 @@ Add `--polar-server=sandbox` to read from the [Polar sandbox](https://sandbox.po
   - monthly and yearly plans mixed → one per month, and the preview warns that on yearly plans each one is a year
 
 **Limitations:**
-- Fixed amount discounts are skipped with a warning
 - Discounts restricted to products that have not been migrated yet are skipped with a warning, so migrate products first
 - Expired discounts automatically skipped
 

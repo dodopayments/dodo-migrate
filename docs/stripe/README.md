@@ -59,7 +59,11 @@ dodo-migrate stripe --migrate-types=customers,products
 
 **Coupons:**
 - Coupon codes and names
-- Percentage discounts (fixed amount coupons are skipped with a warning)
+- Percentage discounts, and fixed amount coupons as flat discounts (one row per currency the coupon defines)
+- Duration: `once` applies to one billing period, `forever` to every renewal, and `repeating` is converted to billing
+  periods of the plans it applies to (on yearly-only plans, one per started year)
+- Product restrictions (`applies_to`), mapped to the Dodo Payments products migrated from those Stripe products.
+  Migrate products first: a restricted coupon whose products have not been migrated yet is skipped with a warning
 - Usage limits and expiration dates
 - Valid coupons only
 

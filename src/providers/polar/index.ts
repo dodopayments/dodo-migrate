@@ -642,9 +642,9 @@ async function migrateDiscounts(polar: Polar, client: DodoPayments, organization
             }
 
             // Determine discount type and value
-            // NOTE: Dodo Payments currently only supports percentage discounts
-            let discountType: 'percentage';
+            let discountType: 'percentage' | 'flat';
             let discountValue: number;
+            let currencyOptions: { currency: string; is_default: boolean; max_amount_possible: number }[] | undefined;
 
             if (discount.type === 'percentage') {
                 discountType = 'percentage';
@@ -652,10 +652,15 @@ async function migrateDiscounts(polar: Polar, client: DodoPayments, organization
                 const basisPoints = 'basisPoints' in discount ? discount.basisPoints : 0;
                 discountValue = basisPoints; // Keep as basis points
             } else if (discount.type === 'fixed') {
-                // Dodo Payments API currently only supports percentage discounts
-                // Fixed-amount discounts cannot be migrated
-                logger.warn(`Skipping fixed-amount discount "${discount.code}" - Dodo Payments only supports percentage discounts`);
-                continue;
+                // A fixed amount off becomes a Dodo flat discount: the deduction (in the currency's smallest unit, like
+                // Polar's amount) goes in currency_options, with the discount's currency as the default row
+                if (typeof discount.amount !== 'number' || discount.amount <= 0 || !discount.currency) {
+                    logger.warn(`Skipping fixed-amount discount "${discount.code}" - missing amount or currency`);
+                    continue;
+                }
+                discountType = 'flat';
+                discountValue = discount.amount;
+                currencyOptions = [{ currency: String(discount.currency).toUpperCase(), is_default: true, max_amount_possible: discount.amount }];
             } else {
                 logger.warn(`Skipping discount "${discount.code}" - unsupported type: ${discount.type}`);
                 continue;
@@ -676,7 +681,8 @@ async function migrateDiscounts(polar: Polar, client: DodoPayments, organization
                 expires_at: expiresAt,
                 restricted_to: restrictedTo,
                 subscription_cycles: subscriptionCycles,
-                brand_id: brand_id
+                brand_id: brand_id,
+                ...(currencyOptions ? { currency_options: currencyOptions } : {})
             };
             if (cycleWarning) cycleWarnings.set(discount.code, cycleWarning);
 
@@ -697,8 +703,10 @@ async function migrateDiscounts(polar: Polar, client: DodoPayments, organization
         logger.log('=====================================');
 
         discountsToMigrate.forEach((discount, index) => {
-            // Display percentage value (discount.amount is already in basis points from conversion)
-            const value = `${(discount.amount / 100).toFixed(0)}%`;
+            // Percentage amounts are basis points; flat amounts are in the currency's smallest unit
+            const value = discount.type === 'flat'
+                ? `${discount.currency_options[0].currency} ${(discount.amount / 100).toFixed(2)} off`
+                : `${(discount.amount / 100).toFixed(0)}%`;
 
             const usageLimit = discount.usage_limit
                 ? `${discount.usage_limit} uses`

@@ -189,7 +189,7 @@ describe('stripe', () => {
                 stripe: { coupons: numbered('CODE', 110).map((id) => coupon(id)) },
                 migrated: (dodo) => dodo.discounts.map((d) => d.code),
                 expected: numbered('CODE', 110),
-                firstPage: { limit: 100 },
+                firstPage: { limit: 100, expand: ['data.applies_to', 'data.currency_options'] },
                 lastIdOfFirstPage: 'CODE100'
             },
             {
@@ -456,13 +456,78 @@ describe('stripe', () => {
             ]);
         });
 
-        test('skips fixed-amount coupons with a warning, since Dodo Payments discounts are percentages', async () => {
-            stripeFake.reset({ coupons: [coupon('FIVEOFF', { percent_off: null, amount_off: 500, currency: 'usd' }), coupon('TENPCT')] });
+        test('migrates fixed-amount coupons as flat discounts, one currency row per Stripe currency', async () => {
+            stripeFake.reset({
+                coupons: [
+                    coupon('FIVEOFF', { percent_off: null, amount_off: 500, currency: 'usd' }),
+                    coupon('MULTI', { percent_off: null, amount_off: 1000, currency: 'usd', currency_options: { usd: { amount_off: 1000 }, eur: { amount_off: 900 } } }),
+                    coupon('TENPCT')
+                ]
+            });
 
-            const result = await migrate(dodo, 'coupons');
+            await migrate(dodo, 'coupons');
 
-            expect(dodo.discounts.map((d) => d.code)).toEqual(['TENPCT']);
-            expect(logged(result, ['WARNING'], 'FIVEOFF')).not.toEqual([]);
+            const byCode = (code: string) => dodo.discounts.find((d) => d.code === code) as any;
+            expect([byCode('FIVEOFF').type, byCode('FIVEOFF').amount, byCode('FIVEOFF').currency_options]).toEqual([
+                'flat', 500, [{ currency: 'USD', max_amount_possible: 500, minimum_subtotal: 0, is_default: true }]
+            ]);
+            expect(byCode('MULTI').currency_options).toEqual([
+                { currency: 'USD', max_amount_possible: 1000, minimum_subtotal: 0, is_default: true },
+                { currency: 'EUR', max_amount_possible: 900, minimum_subtotal: 0, is_default: false }
+            ]);
+            expect(byCode('TENPCT').type).toBe('percentage');
+        });
+
+        describe('duration and product restrictions', () => {
+            const recurring = (interval: 'Month' | 'Year') => ({
+                type: 'recurring_price', currency: 'USD', price: 900, discount: 0, purchasing_power_parity: false,
+                payment_frequency_count: 1, payment_frequency_interval: interval, subscription_period_count: 20, subscription_period_interval: 'Year'
+            });
+            const seedMigrated = (stripeProductId: string, interval: 'Month' | 'Year'): FakeProduct => dodo.seedProduct({
+                name: stripeProductId,
+                metadata: { stripe_price_id: `price_${stripeProductId}`, stripe_product_id: stripeProductId, migrated_from: 'stripe' },
+                price: recurring(interval) as any
+            });
+            const cyclesAndRestriction = (code: string) => {
+                const d = dodo.discounts.find((x) => x.code === code) as any;
+                // Dodo reports an unrestricted discount as restricted_to: []
+                return [d?.subscription_cycles ?? null, d?.restricted_to?.length ? d.restricted_to : null];
+            };
+
+            test('once is one billing period, forever has no limit', async () => {
+                seedMigrated('prod_monthly', 'Month');
+                stripeFake.reset({ coupons: [coupon('ONCE', { duration: 'once' }), coupon('FOREVER', { duration: 'forever' })] });
+
+                await migrate(dodo, 'coupons');
+
+                expect(cyclesAndRestriction('ONCE')).toEqual([1, null]);
+                expect(cyclesAndRestriction('FOREVER')).toEqual([null, null]);
+            });
+
+            test('keeps the products a coupon is restricted to, and converts repeating months to that plan\'s billing periods', async () => {
+                const monthly = seedMigrated('prod_monthly', 'Month');
+                const yearly = seedMigrated('prod_yearly', 'Year');
+                stripeFake.reset({
+                    coupons: [
+                        coupon('YEARLY3', { duration: 'repeating', duration_in_months: 3, applies_to: { products: ['prod_yearly'] } }),
+                        coupon('MONTHLY3', { duration: 'repeating', duration_in_months: 3, applies_to: { products: ['prod_monthly'] } })
+                    ]
+                });
+
+                await migrate(dodo, 'coupons');
+
+                expect(cyclesAndRestriction('YEARLY3')).toEqual([1, [yearly.product_id]]);
+                expect(cyclesAndRestriction('MONTHLY3')).toEqual([3, [monthly.product_id]]);
+            });
+
+            test('skips a restricted coupon whose products have not been migrated, instead of opening it to every product', async () => {
+                stripeFake.reset({ coupons: [coupon('PRO_ONLY', { applies_to: { products: ['prod_not_migrated'] } }), coupon('TENPCT')] });
+
+                const result = await migrate(dodo, 'coupons');
+
+                expect(dodo.discounts.map((d) => d.code)).toEqual(['TENPCT']);
+                expect(logged(result, ['WARNING'], 'PRO_ONLY')).not.toEqual([]);
+            });
         });
 
         test('skips coupons Stripe no longer considers valid', async () => {

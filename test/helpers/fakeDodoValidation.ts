@@ -58,11 +58,33 @@ export function validateProductCreate(body: Body, brandExists: (id: string) => b
 export function validateDiscount(body: Body, productExists: (id: string) => boolean, partial = false): string[] {
     const problems: string[] = [];
     if (!partial || body.type !== undefined) {
-        if (body.type !== 'percentage') problems.push('type must be "percentage"');
+        if (body.type !== 'percentage' && body.type !== 'flat') problems.push('type must be "percentage" or "flat"');
     }
     if (!partial || body.amount !== undefined) {
-        if (!Number.isInteger(body.amount) || body.amount < 1 || body.amount > MAX_BASIS_POINTS) {
-            problems.push(`amount must be an integer number of basis points between 1 and ${MAX_BASIS_POINTS} (got ${JSON.stringify(body.amount)})`);
+        // Percentage amounts are basis points (max 100%); flat amounts only need to be at least 1, the deduction itself
+        // is in currency_options (checked against the live API: amount 0 is rejected as "value out of range").
+        const max = body.type === 'flat' ? Number.MAX_SAFE_INTEGER : MAX_BASIS_POINTS;
+        if (!Number.isInteger(body.amount) || body.amount < 1 || body.amount > max) {
+            problems.push(`amount must be an integer between 1 and ${max} (got ${JSON.stringify(body.amount)})`);
+        }
+    }
+    if (body.type === 'flat' || body.currency_options !== undefined) {
+        const options = body.currency_options;
+        if (body.type === 'flat' && (!Array.isArray(options) || options.length === 0)) {
+            problems.push('currency_options is required for flat discounts');
+        } else if (options !== undefined && options !== null) {
+            if (!Array.isArray(options)) {
+                problems.push('currency_options must be an array');
+            } else {
+                if (options.filter((o: any) => o?.is_default).length > 1) problems.push('at most one currency_options row may be default');
+                if (body.type === 'flat' && !options.some((o: any) => o?.is_default)) problems.push('flat discounts need a default currency_options row');
+                for (const o of options) {
+                    if (typeof o?.currency !== 'string' || !/^[A-Z]{3}$/.test(o.currency)) problems.push(`currency_options currency must be a 3-letter uppercase ISO code (got ${JSON.stringify(o?.currency)})`);
+                    if (o?.max_amount_possible !== undefined && o?.max_amount_possible !== null && (!Number.isInteger(o.max_amount_possible) || o.max_amount_possible <= 0)) {
+                        problems.push('currency_options max_amount_possible must be a positive integer');
+                    }
+                }
+            }
         }
     }
     if (body.code !== undefined && body.code !== null) {
