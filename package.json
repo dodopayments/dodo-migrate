@@ -18,7 +18,11 @@
   "name": "dodo-migrate",
   "version": "0.1.0",
   "description": "Migrate data from other payment providers to Dodo Payments",
-  "main": "src/index.ts",
+  "main": "dist/index.js",
+  "files": [
+    "dist",
+    "docs"
+  ],
   "repository": {
     "type": "git",
     "url": "https://github.com/dodopayments/dodo-migrate"
