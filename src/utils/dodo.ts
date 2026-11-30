@@ -72,3 +72,36 @@ export async function mapMigratedProducts(client: DodoPayments, brandId: string,
     }
     return map;
 }
+
+/**
+ * The lowercased codes of every discount in Dodo Payments. Codes are unique there and compared case-insensitively,
+ * so a code in this set must not be created again. Paginated from page_number 0 (see mapMigratedProducts).
+ */
+export async function listDiscountCodes(client: DodoPayments): Promise<Set<string>> {
+    const codes = new Set<string>();
+    let page = await client.discounts.list({ page_number: 0, page_size: 100 });
+    while (true) {
+        for (const discount of page.items) codes.add(discount.code.toLowerCase());
+        if (!page.hasNextPage()) break;
+        page = await page.getNextPage();
+    }
+    return codes;
+}
+
+/**
+ * Every Dodo Payments customer ID, keyed by lowercased email (the first customer with each email wins), so customers
+ * that already exist are not created again. Paginated from page_number 0 (see mapMigratedProducts).
+ */
+export async function mapCustomersByEmail(client: DodoPayments): Promise<Map<string, string>> {
+    const customers = new Map<string, string>();
+    let page = await client.customers.list({ page_number: 0, page_size: 100 });
+    while (true) {
+        for (const customer of page.items) {
+            const email = customer.email?.trim().toLowerCase();
+            if (email && !customers.has(email)) customers.set(email, customer.customer_id);
+        }
+        if (!page.hasNextPage()) break;
+        page = await page.getNextPage();
+    }
+    return customers;
+}

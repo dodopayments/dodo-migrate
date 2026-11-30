@@ -1,7 +1,7 @@
 import DodoPayments from 'dodopayments';
 import { select, checkbox, password } from '@inquirer/prompts';
 import { logger } from '../../utils/logger';
-import { getDodoCredentials, setupDodoClient, selectDodoBrand, mapMigratedProducts } from '../../utils/dodo';
+import { getDodoCredentials, setupDodoClient, selectDodoBrand, mapMigratedProducts, listDiscountCodes, mapCustomersByEmail } from '../../utils/dodo';
 
 const DAYS_PER_TRIAL_INTERVAL: Record<string, number> = {
     day: 1,
@@ -271,6 +271,10 @@ async function migrateProducts(apiKey: string, client: DodoPayments, brand_id: s
         const prices = await fetchAllPages('/prices', apiKey, environment);
         logger.log(`Found ${prices.length} prices`);
 
+        // Each Paddle price becomes one Dodo product stamped with metadata.paddle_price_id,
+        // so prices that an earlier run already migrated are skipped instead of duplicated.
+        const alreadyMigrated = await mapMigratedProducts(client, brand_id, 'paddle_price_id');
+        let alreadyMigratedCount = 0;
 
         // Transform Paddle products to Dodo format
         const productsToMigrate: ProductToMigrate[] = [];
@@ -293,6 +297,11 @@ async function migrateProducts(apiKey: string, client: DodoPayments, brand_id: s
             // Process each price for this product
             for (const price of productPrices) {
                 if (price.status !== 'active') {
+                    continue;
+                }
+
+                if (alreadyMigrated.has(price.id)) {
+                    alreadyMigratedCount++;
                     continue;
                 }
 
@@ -414,6 +423,10 @@ async function migrateProducts(apiKey: string, client: DodoPayments, brand_id: s
             }
         }
 
+        if (alreadyMigratedCount > 0) {
+            logger.log(`${alreadyMigratedCount} price(s) were already migrated by an earlier run and will be skipped`);
+        }
+
         if (productsToMigrate.length === 0) {
             logger.log('No compatible products found to migrate.');
             return;
@@ -519,6 +532,11 @@ async function migrateDiscounts(apiKey: string, client: DodoPayments, brand_id: 
         const dodoIdsByPaddleProduct = hasRestrictedDiscounts ? await mapMigratedProducts(client, brand_id, 'paddle_product_id') : new Map<string, string[]>();
         const dodoIdsByPaddlePrice = hasRestrictedDiscounts ? await mapMigratedProducts(client, brand_id, 'paddle_price_id') : new Map<string, string[]>();
 
+        // Discount codes are unique in Dodo Payments, so a code that already exists (from an earlier run or created by hand)
+        // is skipped instead of failing on create
+        const existingCodes = await listDiscountCodes(client);
+        let alreadyMigratedCount = 0;
+
         for (const discount of discounts) {
             // Skip inactive discounts
             if (discount.status !== 'active') {
@@ -535,6 +553,11 @@ async function migrateDiscounts(apiKey: string, client: DodoPayments, brand_id: 
             // Skip discounts without a code (required for Dodo Payments)
             if (!discount.code) {
                 logger.log(`Skipping discount "${discount.id}" - no code found (required for Dodo Payments)`);
+                continue;
+            }
+
+            if (existingCodes.has(discount.code.toLowerCase())) {
+                alreadyMigratedCount++;
                 continue;
             }
 
@@ -605,6 +628,10 @@ async function migrateDiscounts(apiKey: string, client: DodoPayments, brand_id: 
             };
 
             discountsToMigrate.push(transformedDiscount);
+        }
+
+        if (alreadyMigratedCount > 0) {
+            logger.log(`${alreadyMigratedCount} discount(s) already exist in Dodo Payments and will be skipped`);
         }
 
         if (discountsToMigrate.length === 0) {
@@ -738,6 +765,10 @@ async function migrateCustomers(apiKey: string, client: DodoPayments, brand_id: 
             addressesByCustomer.get(customerId)!.push(address);
         }
 
+        // Customers are matched by email, so customers that already exist in Dodo Payments are not created again
+        const existingCustomers = await mapCustomersByEmail(client);
+        let alreadyMigratedCount = 0;
+
         // Transform Paddle customers to Dodo format
         const customersToMigrate: CustomerToMigrate[] = [];
 
@@ -751,6 +782,11 @@ async function migrateCustomers(apiKey: string, client: DodoPayments, brand_id: 
             // Skip inactive customers
             if (customer.status !== 'active') {
                 logger.log(`Skipping inactive customer: ${customer.id}`);
+                continue;
+            }
+
+            if (existingCustomers.has(customer.email.trim().toLowerCase())) {
+                alreadyMigratedCount++;
                 continue;
             }
 
@@ -782,6 +818,10 @@ async function migrateCustomers(apiKey: string, client: DodoPayments, brand_id: 
             };
 
             customersToMigrate.push(transformedCustomer);
+        }
+
+        if (alreadyMigratedCount > 0) {
+            logger.log(`${alreadyMigratedCount} customer(s) already exist in Dodo Payments (matched by email) and will be skipped`);
         }
 
         if (customersToMigrate.length === 0) {

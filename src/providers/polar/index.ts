@@ -2,7 +2,7 @@ import { Polar } from '@polar-sh/sdk';
 import DodoPayments from 'dodopayments';
 import { select, checkbox, password } from '@inquirer/prompts';
 import { logger } from '../../utils/logger';
-import { getDodoCredentials, setupDodoClient, selectDodoBrand, mapMigratedProducts } from '../../utils/dodo';
+import { getDodoCredentials, setupDodoClient, selectDodoBrand, mapMigratedProducts, listDiscountCodes, mapCustomersByEmail } from '../../utils/dodo';
 import { delay, retryWithBackoff, type LicenseKeyToMigrate } from '../../utils/common';
 import { Product } from '@polar-sh/sdk/models/components/product.js';
 
@@ -215,6 +215,7 @@ export default {
 interface ProductToMigrate {
     type: 'one_time_product' | 'subscription_product';
     polar_id: string;
+    polar_price_id: string;
     data: any; // Using any to match Stripe provider pattern
     benefits: Array<{ description: string, type: 'license_keys' | string }>;
 }
@@ -250,6 +251,18 @@ async function migrateProducts(polar: Polar, client: any, organization_id: strin
 
         logger.log(`Found ${products.length} products to migrate`);
 
+        // Each Polar price becomes one Dodo product stamped with metadata.polar_price_id, so prices that an earlier run
+        // already migrated are skipped instead of duplicated. Products from runs that only recorded polar_product_id
+        // count as migrated for every price of their Polar product. Either way, the earlier Dodo product is used for
+        // license keys, so they can be migrated on a later run.
+        const dodoIdsByPolarProduct = await mapMigratedProducts(client, brand_id, 'polar_product_id');
+        const dodoIdsByPolarPrice = await mapMigratedProducts(client, brand_id, 'polar_price_id');
+        const dodoIdsWithPriceId = new Set([...dodoIdsByPolarPrice.values()].flat());
+        for (const [polarProductId, dodoIds] of dodoIdsByPolarProduct) {
+            idMap.set(polarProductId, dodoIds[0]);
+        }
+        let alreadyMigratedCount = 0;
+
         // Transform Polar products to Dodo format
         const productsToMigrate: ProductToMigrate[] = [];
 
@@ -283,6 +296,12 @@ async function migrateProducts(polar: Polar, client: any, organization_id: strin
             for (const price of prices) {
                 // Skip archived prices
                 if (price.isArchived) {
+                    continue;
+                }
+
+                const migratedWithoutPriceId = (dodoIdsByPolarProduct.get(product.id) ?? []).some((dodoId) => !dodoIdsWithPriceId.has(dodoId));
+                if (dodoIdsByPolarPrice.has(price.id) || migratedWithoutPriceId) {
+                    alreadyMigratedCount++;
                     continue;
                 }
 
@@ -332,6 +351,7 @@ async function migrateProducts(polar: Polar, client: any, organization_id: strin
                     productsToMigrate.push({
                         type: 'subscription_product',
                         polar_id: product.id,
+                        polar_price_id: price.id,
                         data: {
                             name: variantName,
                             description: product.description || '',
@@ -361,6 +381,7 @@ async function migrateProducts(polar: Polar, client: any, organization_id: strin
                     productsToMigrate.push({
                         type: 'one_time_product',
                         polar_id: product.id,
+                        polar_price_id: price.id,
                         data: {
                             name: variantName,
                             description: product.description || '',
@@ -379,6 +400,10 @@ async function migrateProducts(polar: Polar, client: any, organization_id: strin
                     });
                 }
             }
+        }
+
+        if (alreadyMigratedCount > 0) {
+            logger.log(`${alreadyMigratedCount} price(s) were already migrated by an earlier run and will be skipped`);
         }
 
         if (productsToMigrate.length === 0) {
@@ -439,6 +464,7 @@ async function migrateProducts(polar: Polar, client: any, organization_id: strin
             try {
                 product.data.metadata = {
                     polar_product_id: product.polar_id,
+                    polar_price_id: product.polar_price_id,
                     migrated_from: 'polar',
                     migrated_at: new Date().toISOString()
                 };
@@ -509,6 +535,11 @@ async function migrateDiscounts(polar: Polar, client: DodoPayments, organization
         const hasRestrictedDiscounts = discounts.some((d: any) => Array.isArray(d.products) && d.products.length > 0);
         const dodoIdsByPolarProduct = hasRestrictedDiscounts ? await mapMigratedProducts(client, brand_id, 'polar_product_id') : new Map<string, string[]>();
 
+        // Discount codes are unique in Dodo Payments, so a code that already exists (from an earlier run or created by hand)
+        // is skipped instead of failing on create
+        const existingCodes = await listDiscountCodes(client);
+        let alreadyMigratedCount = 0;
+
         for (const discount of discounts) {
             // Skip discounts that have already expired
             if (discount.endsAt && new Date(discount.endsAt) < new Date()) {
@@ -547,6 +578,11 @@ async function migrateDiscounts(polar: Polar, client: DodoPayments, organization
             // Skip discounts without code
             if (!discount.code) {
                 logger.warn(`Skipping discount without code`);
+                continue;
+            }
+
+            if (existingCodes.has(discount.code.toLowerCase())) {
+                alreadyMigratedCount++;
                 continue;
             }
 
@@ -589,6 +625,10 @@ async function migrateDiscounts(polar: Polar, client: DodoPayments, organization
             };
 
             discountsToMigrate.push(transformedDiscount);
+        }
+
+        if (alreadyMigratedCount > 0) {
+            logger.log(`${alreadyMigratedCount} discount(s) already exist in Dodo Payments and will be skipped`);
         }
 
         if (discountsToMigrate.length === 0) {
@@ -726,6 +766,11 @@ async function migrateCustomers(polar: Polar, client: DodoPayments, organization
 
         logger.log(`Found ${customers.length} customers to process`);
 
+        // Customers are matched by email, so customers that already exist in Dodo Payments are not created again.
+        // They are still mapped, so license keys can be attached to them.
+        const existingCustomers = await mapCustomersByEmail(client);
+        let alreadyMigratedCount = 0;
+
         // Transform Polar customers to Dodo format
         const customersToMigrate: CustomerToMigrate[] = [];
 
@@ -739,6 +784,13 @@ async function migrateCustomers(polar: Polar, client: DodoPayments, organization
             // Skip customers that have been deleted in Polar
             if (customer.deletedAt) {
                 logger.log(`Skipping deleted customer: ${customer.id}`);
+                continue;
+            }
+
+            const existingCustomerId = existingCustomers.get(customer.email.trim().toLowerCase());
+            if (existingCustomerId) {
+                idMap.set(customer.id, existingCustomerId);
+                alreadyMigratedCount++;
                 continue;
             }
 
@@ -776,6 +828,10 @@ async function migrateCustomers(polar: Polar, client: DodoPayments, organization
             };
 
             customersToMigrate.push(transformedCustomer);
+        }
+
+        if (alreadyMigratedCount > 0) {
+            logger.log(`${alreadyMigratedCount} customer(s) already exist in Dodo Payments (matched by email) and will be skipped`);
         }
 
         if (customersToMigrate.length === 0) {
