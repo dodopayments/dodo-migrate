@@ -21,6 +21,7 @@ Note: This tool is currently in Beta and may contain bugs. If you encounter any 
 - [x] Polar.sh
 - [x] Paddle
 - [x] Gumroad
+- [x] Creem
 - [ ] 2Checkout
 - [ ] FastSpring
 
@@ -28,7 +29,7 @@ Note: This tool is currently in Beta and may contain bugs. If you encounter any 
 - [x] Products
 - [x] Discount codes
 - [x] Customers
-- [x] License keys (Polar.sh, Lemon Squeezy, Gumroad)
+- [x] License keys (Polar.sh, Lemon Squeezy, Gumroad, Creem)
 
 ## Contents
 - [Features](#features)
@@ -79,6 +80,10 @@ Migrate from Gumroad to Dodo Payments:
 ```
 dodo-migrate gumroad
 ```
+Migrate from Creem to Dodo Payments:
+```
+dodo-migrate creem
+```
 You'll be prompted for any missing inputs (API keys, brand selection, environment).
 
 ## CLI reference
@@ -109,6 +114,7 @@ Detailed, provider-specific docs:
 - [Polar.sh → Dodo Payments](./docs/polar/README.md)
 - [Paddle → Dodo Payments](./docs/paddle/README.md)
 - [Gumroad → Dodo Payments](./docs/gumroad/README.md)
+- [Creem → Dodo Payments](./docs/creem/README.md)
 
 ## Examples
 - Minimal migration from Lemon Squeezy (interactive):
@@ -134,6 +140,11 @@ dodo-migrate paddle
 - Minimal migration from Gumroad (interactive):
 ```
 dodo-migrate gumroad
+```
+
+- Minimal migration from Creem (interactive):
+```
+dodo-migrate creem
 ```
 
 - Non-interactive run (all flags provided):
