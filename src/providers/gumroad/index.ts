@@ -138,16 +138,24 @@ async function fetchMigratedDodoProducts(client: DodoPayments, brandId: string):
 /** Gumroad descriptions are HTML; Dodo descriptions are plain text. */
 function toPlainText(html: string | null): string {
     if (!html) return '';
-    return html
+    let text = html
         .replace(/<br\s*\/?>/gi, '\n')
-        .replace(/<\/(p|div|li|h[1-6])>/gi, '\n')
-        .replace(/<[^>]+>/g, '')
+        .replace(/<\/(p|div|li|h[1-6])>/gi, '\n');
+    // Strip tags until none are left, so nested fragments such as "<scr<script>ipt>" cannot leave a tag behind
+    let previous;
+    do {
+        previous = text;
+        text = text.replace(/<[^>]*>/g, '');
+    } while (text !== previous);
+    return text
+        .replace(/[<>]/g, '')
         .replace(/&nbsp;/g, ' ')
-        .replace(/&amp;/g, '&')
         .replace(/&lt;/g, '<')
         .replace(/&gt;/g, '>')
         .replace(/&quot;/g, '"')
         .replace(/&#39;/g, "'")
+        // &amp; last, so "&amp;lt;" becomes the literal "&lt;" instead of being decoded twice
+        .replace(/&amp;/g, '&')
         .replace(/\n{3,}/g, '\n\n')
         .trim();
 }
