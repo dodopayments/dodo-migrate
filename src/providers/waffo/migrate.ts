@@ -96,8 +96,8 @@ export async function migrateDiscounts(waffo: WaffoClient, client: DodoPayments,
             continue;
         }
         const promotionCodes = coupon.promotionCodesCount > 0 ? await waffo.promotionCodes(coupon.id) : [];
-        const { planned, skipped } = planCoupon(coupon, promotionCodes, context);
-        skipped.forEach((reason) => logger.warn(reason));
+        const { planned, skipped, warnings } = planCoupon(coupon, promotionCodes, context);
+        [...skipped, ...warnings].forEach((message) => logger.warn(message));
         for (const item of planned) {
             if (existingCodes.has(item.data.code.toLowerCase())) {
                 alreadyMigratedCount++;

@@ -46,7 +46,9 @@ export type WaffoCoupon = {
     duration: 'once' | 'repeating' | 'forever';
     durationInPeriods: number | null;
     productIds: string[];
+    /** Total uses across the coupon's own code and all its promotion codes */
     maxRedemptions: number | null;
+    timesRedeemed: number;
     redeemBy: string | null;
     promotionCodesCount: number;
 };
@@ -56,6 +58,7 @@ export type WaffoPromotionCode = {
     couponId: string;
     code: string;
     status: 'active' | 'inactive';
+    timesRedeemed: number;
     restrictions: {
         customerEmails: string[];
         perCustomerLimit: number | null;
@@ -175,12 +178,12 @@ export class WaffoClient {
 
     coupons(storeId: string): Promise<WaffoCoupon[]> {
         return this.listAll('coupons', '$storeId: String!', { storeId },
-            'id name code status discountType percentOff amountOff { amount currency } duration durationInPeriods productIds maxRedemptions redeemBy promotionCodesCount');
+            'id name code status discountType percentOff amountOff { amount currency } duration durationInPeriods productIds maxRedemptions timesRedeemed redeemBy promotionCodesCount');
     }
 
     promotionCodes(couponId: string): Promise<WaffoPromotionCode[]> {
         return this.listAll('promotionCodes', '$couponId: String!', { couponId },
-            'id couponId code status restrictions { customerEmails perCustomerLimit maxRedemptions expiresAt minimumAmount { amount currency } }');
+            'id couponId code status timesRedeemed restrictions { customerEmails perCustomerLimit maxRedemptions expiresAt minimumAmount { amount currency } }');
     }
 
     customers(storeId: string): Promise<WaffoCustomer[]> {

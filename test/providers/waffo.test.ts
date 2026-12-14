@@ -320,6 +320,36 @@ describe('waffo', () => {
             expect(result.output).toContain('specific customer emails');
         });
 
+        test('carries over only the remaining uses of a capped coupon and skips a used-up one', async () => {
+            waffo = createWaffoFake({
+                coupons: [
+                    coupon({ id: 'CPN_part', code: 'PARTUSED', maxRedemptions: 10, timesRedeemed: 4 }),
+                    coupon({ id: 'CPN_done', code: 'USEDUP', maxRedemptions: 3, timesRedeemed: 3 })
+                ]
+            });
+            const result = await runHandler(waffoProvider.handler, argv(dodo, 'discounts'));
+            expect(discountByCode(dodo, 'PARTUSED')!.usage_limit).toBe(6);
+            expect(discountByCode(dodo, 'USEDUP')).toBeUndefined();
+            expect(result.output).toContain('all 3 of its uses have been redeemed');
+        });
+
+        test("caps promotion codes by the coupon's shared pool and warns that Dodo limits each code separately", async () => {
+            waffo = createWaffoFake({
+                coupons: [coupon({ id: 'CPN_pool', code: 'POOL', maxRedemptions: 20, timesRedeemed: 12, promotionCodesCount: 2 })],
+                promotionCodes: {
+                    CPN_pool: [
+                        promotionCode({ id: 'PMC_big', couponId: 'CPN_pool', code: 'BIGCODE', restrictions: { customerEmails: [], perCustomerLimit: null, maxRedemptions: 15, expiresAt: null, minimumAmount: null } }),
+                        promotionCode({ id: 'PMC_small', couponId: 'CPN_pool', code: 'SMALLCODE', timesRedeemed: 1, restrictions: { customerEmails: [], perCustomerLimit: null, maxRedemptions: 3, expiresAt: null, minimumAmount: null } }),
+                        promotionCode({ id: 'PMC_gone', couponId: 'CPN_pool', code: 'GONECODE', timesRedeemed: 2, restrictions: { customerEmails: [], perCustomerLimit: null, maxRedemptions: 2, expiresAt: null, minimumAmount: null } })
+                    ]
+                }
+            });
+            const result = await runHandler(waffoProvider.handler, argv(dodo, 'discounts'));
+            expect([discountByCode(dodo, 'POOL')!.usage_limit, discountByCode(dodo, 'BIGCODE')!.usage_limit, discountByCode(dodo, 'SMALLCODE')!.usage_limit]).toEqual([8, 8, 2]);
+            expect(discountByCode(dodo, 'GONECODE')).toBeUndefined();
+            expect(result.output).toContain('shares 8 remaining use(s) across 3 codes');
+        });
+
         test('skips inactive and expired coupons', async () => {
             waffo = createWaffoFake({
                 coupons: [coupon({ id: 'CPN_off', code: 'OFFCODE', status: 'inactive' }), coupon({ id: 'CPN_old', code: 'OLDCODE', redeemBy: PAST })]

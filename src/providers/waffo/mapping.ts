@@ -210,7 +210,7 @@ function couponTerms(coupon: WaffoCoupon, context: DiscountContext): Omit<Discou
 
     return {
         ...value,
-        usage_limit: coupon.maxRedemptions ?? null,
+        usage_limit: remainingUses(coupon.maxRedemptions, coupon.timesRedeemed),
         expires_at: coupon.redeemBy ?? null,
         restricted_to: restrictedTo,
         subscription_cycles: subscriptionCycles,
@@ -218,17 +218,27 @@ function couponTerms(coupon: WaffoCoupon, context: DiscountContext): Omit<Discou
     } as Omit<DiscountCreateParams, 'code' | 'name'>;
 }
 
+/** Uses left under a cap (Dodo counts from 0 after migration); null when uncapped */
+function remainingUses(max: number | null | undefined, used: number | null | undefined): number | null {
+    return max == null ? null : max - (used ?? 0);
+}
+
 function codeProblem(code: string): string | null {
     return code.length > MAX_DODO_CODE_LENGTH ? `it is longer than the ${MAX_DODO_CODE_LENGTH} characters Dodo Payments allows` : null;
 }
 
 /** The coupon's own code and each usable promotion code, as Dodo discounts; skipped codes come back as reasons. */
-export function planCoupon(coupon: WaffoCoupon, promotionCodes: WaffoPromotionCode[], context: DiscountContext): { planned: PlannedDiscount[]; skipped: string[] } {
+export function planCoupon(coupon: WaffoCoupon, promotionCodes: WaffoPromotionCode[], context: DiscountContext): { planned: PlannedDiscount[]; skipped: string[]; warnings: string[] } {
     const terms = couponTerms(coupon, context);
-    if ('skip' in terms) return { planned: [], skipped: [terms.skip] };
+    if ('skip' in terms) return { planned: [], skipped: [terms.skip], warnings: [] };
+    const couponRemaining = terms.usage_limit ?? null;
+    if (couponRemaining !== null && couponRemaining <= 0) {
+        return { planned: [], skipped: [`Skipping coupon "${coupon.code}" - all ${coupon.maxRedemptions} of its uses have been redeemed`], warnings: [] };
+    }
 
     const planned: PlannedDiscount[] = [];
     const skipped: string[] = [];
+    const warnings: string[] = [];
     const couponProblem = codeProblem(coupon.code);
     if (couponProblem) skipped.push(`Skipping coupon code "${coupon.code}" - ${couponProblem}`);
     else {
@@ -259,17 +269,27 @@ export function planCoupon(coupon: WaffoCoupon, promotionCodes: WaffoPromotionCo
             skipped.push(`Skipping promotion code "${promo.code}" - ${problem}`);
             continue;
         }
+        // A promotion code is limited by its own remaining uses and by the coupon's shared pool
+        const caps = [remainingUses(r.maxRedemptions, promo.timesRedeemed), couponRemaining].filter((n): n is number => n !== null);
+        const usageLimit = caps.length > 0 ? Math.min(...caps) : null;
+        if (usageLimit !== null && usageLimit <= 0) {
+            skipped.push(`Skipping promotion code "${promo.code}" - all of its uses have been redeemed`);
+            continue;
+        }
         planned.push({
             source: `promotion code ${promo.id}`,
             data: {
                 ...terms,
                 code: promo.code,
                 name: `${coupon.name || coupon.code} (${promo.code})`,
-                usage_limit: r.maxRedemptions ?? terms.usage_limit ?? null,
+                usage_limit: usageLimit,
                 expires_at: r.expiresAt ?? terms.expires_at ?? null,
                 metadata: { migrated_from: 'waffo', waffo_coupon_id: coupon.id, waffo_promotion_code_id: promo.id }
             } as DiscountCreateParams
         });
     }
-    return { planned, skipped };
+    if (couponRemaining !== null && planned.length > 1) {
+        warnings.push(`Coupon "${coupon.code}" shares ${couponRemaining} remaining use(s) across ${planned.length} codes in Waffo; Dodo Payments limits each code separately, so together they can be redeemed up to ${planned.reduce((sum, item) => sum + (item.data.usage_limit ?? 0), 0)} times`);
+    }
+    return { planned, skipped, warnings };
 }

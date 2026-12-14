@@ -70,15 +70,17 @@ Without a terminal (CI, scripts, `</dev/null`) the migrator asks nothing: the Wa
 - Percentage coupons become percentage discounts (basis points). Fixed amount coupons become flat discounts and keep every currency.
 - Duration: `once` applies to 1 billing period, `repeating` to the given number of billing periods, and `forever` to an unlimited number. Waffo counts billing periods the same way Dodo Payments does.
 - Coupons stay restricted to the Dodo Payments products made from their Waffo products. A coupon is skipped with a warning if any of its products wasn't migrated.
-- `maxRedemptions` becomes the usage limit and `redeemBy` becomes the expiry date
-- Each active promotion code becomes its own Dodo Payments discount, with the coupon's terms and the code's own usage limit and expiry
+- `redeemBy` becomes the expiry date. `maxRedemptions` becomes the usage limit, counting only the uses left (a coupon with 10 uses of which 4 are redeemed gets a limit of 6), and a coupon with no uses left is skipped.
+- Each active promotion code becomes its own Dodo Payments discount, with the coupon's terms and the code's own expiry. Its usage limit is the smaller of its own remaining uses and the coupon's remaining uses.
+- In Waffo, a coupon's `maxRedemptions` is one pool shared by its own code and all its promotion codes. Dodo Payments limits each discount code separately, so after migration the codes together can be redeemed more often than the original pool. The migrator prints a warning with the new total when this happens.
 
 **Customers:**
 - Email and name of every Waffo customer, de-duplicated by email
 
 #### Skipped with a warning:
 - Inactive products and coupons
-- Expired coupons and promotion codes
+- Expired coupons and promotion codes, and coupons or promotion codes with no uses left
+- Capped coupons split into several codes (warning only: the shared limit becomes a per-code limit)
 - Promotion codes limited to customer emails, with a per-customer limit, or with a minimum amount
 - Codes longer than 16 characters
 - Coupons restricted to products that weren't migrated

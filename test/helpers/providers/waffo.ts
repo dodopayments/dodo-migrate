@@ -121,7 +121,7 @@ export function subscriptionProduct(overrides: Partial<Obj> & { id: string }): O
 export function coupon(overrides: Partial<Obj> & { id: string; code: string }): Obj {
     return {
         name: overrides.code, status: 'active', discountType: 'percentage', percentOff: 10, amountOff: null,
-        duration: 'once', durationInPeriods: null, productIds: [], maxRedemptions: null, redeemBy: null,
+        duration: 'once', durationInPeriods: null, productIds: [], maxRedemptions: null, timesRedeemed: 0, redeemBy: null,
         promotionCodesCount: 0, ...overrides
     };
 }
@@ -129,6 +129,7 @@ export function coupon(overrides: Partial<Obj> & { id: string; code: string }): 
 export function promotionCode(overrides: Partial<Obj> & { id: string; couponId: string; code: string }): Obj {
     return {
         status: 'active',
+        timesRedeemed: 0,
         restrictions: { customerEmails: [], perCustomerLimit: null, maxRedemptions: null, expiresAt: null, minimumAmount: null },
         ...overrides
     };
