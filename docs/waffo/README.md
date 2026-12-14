@@ -16,7 +16,7 @@ dodo-migrate waffo
 | --provider-api-key | (string) | Waffo API private key: PEM text, the bare base64 key as shown by the Waffo dashboard, or a path to a `.pem` file. Defaults to the `WAFFO_PRIVATE_KEY` environment variable
 | --waffo-merchant-id | (string) | Waffo merchant ID (`MER_...`). Defaults to the `WAFFO_MERCHANT_ID` environment variable
 | --waffo-store-id | (string) | Waffo store to read from. Defaults to the only store. With several stores the migrator prompts, and without a terminal it exits asking for this flag
-| --waffo-currency | (string) | Currency to migrate prices in. Defaults to `USD`, otherwise the alphabetically first currency
+| --waffo-currency | (string) | The one currency to migrate prices in. Without it, each product uses its `USD` price, or its alphabetically first currency if it has no USD price. With it, products that have no price in that currency are skipped
 | --waffo-default-tax-category | digital_products / saas / e_book / edtech | Tax category for Waffo `consulting` and `professional_service` products, which are otherwise skipped
 | --dodo-api-key | (string) | Dodo Payments API key
 | --mode | test_mode / live_mode | Choose your desired mode
@@ -61,7 +61,7 @@ Without a terminal (CI, scripts, `</dev/null`) the migrator asks nothing: the Wa
 - One-time products become one-time prices
 - Subscriptions are charged every 1 week, 1 month, 3 months, or 1 year (weekly, monthly, quarterly, yearly) and renew for up to 20 years
 - Display prices are converted to the smallest unit of each currency (JPY has 0 decimals, BHD has 3)
-- Products priced in several currencies are migrated in one currency (`USD` by default, or `--waffo-currency`), with a warning
+- Products priced in several currencies are migrated in one currency (`USD` by default, or `--waffo-currency`), with a warning. With `--waffo-currency`, products that have no price in that currency are skipped.
 - Tax category: `digital_goods` becomes `digital_products`, `saas` and `software` become `saas`, `ebook` becomes `e_book`, and `online_course` becomes `edtech`
 - `consulting` and `professional_service` products are skipped unless you pass `--waffo-default-tax-category`
 - Trials: `metadata.trialDays` becomes the trial period in days. Paid trials (`trialAmount`) are migrated without a trial, with a warning.
@@ -85,6 +85,7 @@ Without a terminal (CI, scripts, `</dev/null`) the migrator asks nothing: the Wa
 - Codes longer than 16 characters
 - Coupons restricted to products that weren't migrated
 - `consulting` and `professional_service` products when `--waffo-default-tax-category` is not set
+- Products with no price in the `--waffo-currency` currency, when that flag is set
 
 #### Metadata on created objects:
 
