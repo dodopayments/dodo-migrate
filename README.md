@@ -22,6 +22,7 @@ Note: This tool is currently in Beta and may contain bugs. If you encounter any 
 - [x] Paddle
 - [x] Gumroad
 - [x] Creem
+- [x] Waffo Pancake
 - [ ] 2Checkout
 - [ ] FastSpring
 
@@ -84,6 +85,10 @@ Migrate from Creem to Dodo Payments:
 ```
 dodo-migrate creem
 ```
+Migrate from Waffo Pancake to Dodo Payments:
+```
+dodo-migrate waffo
+```
 You'll be prompted for any missing inputs (API keys, brand selection, environment).
 
 ## CLI reference
@@ -115,6 +120,7 @@ Detailed, provider-specific docs:
 - [Paddle → Dodo Payments](./docs/paddle/README.md)
 - [Gumroad → Dodo Payments](./docs/gumroad/README.md)
 - [Creem → Dodo Payments](./docs/creem/README.md)
+- [Waffo Pancake → Dodo Payments](./docs/waffo/README.md)
 
 ## Examples
 - Minimal migration from Lemon Squeezy (interactive):
@@ -147,6 +153,11 @@ dodo-migrate gumroad
 dodo-migrate creem
 ```
 
+- Minimal migration from Waffo Pancake (interactive):
+```
+dodo-migrate waffo
+```
+
 - Non-interactive run (all flags provided):
 ```
 dodo-migrate lemonsqueezy \
@@ -174,6 +185,15 @@ dodo-migrate paddle \
   --dodo-api-key=dp_XXXXXXXXXXXXXXXX \
   --mode=test_mode \
   --dodo-brand-id=brand_XXXXXX
+
+export WAFFO_PRIVATE_KEY="$(cat waffo_private_key.pem)"
+dodo-migrate waffo \
+  --waffo-merchant-id=MER_XXXXXXXX \
+  --waffo-store-id=STO_XXXXXXXX \
+  --dodo-api-key=YOUR_DODO_API_KEY \
+  --mode=test_mode \
+  --dodo-brand-id=brand_XXXXXX \
+  --migrate-types=products,discounts,customers
 ```
 
 ## Update / Uninstall

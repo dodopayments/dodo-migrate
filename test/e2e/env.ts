@@ -8,7 +8,7 @@ import { appendFileSync, mkdirSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import DodoPayments from 'dodopayments';
 
-export const PROVIDERS = ['stripe', 'paddle', 'polar', 'creem', 'lemonsqueezy'] as const;
+export const PROVIDERS = ['stripe', 'paddle', 'polar', 'creem', 'lemonsqueezy', 'waffo'] as const;
 export type Provider = (typeof PROVIDERS)[number];
 
 const KEY_ENV = {
@@ -17,9 +17,10 @@ const KEY_ENV = {
     polar: 'POLAR_KEY',
     creem: 'CREEM_KEY',
     lemonsqueezy: 'LEMONSQUEEZY_KEY',
+    waffo: 'WAFFO_PRIVATE_KEY',
 } as const satisfies Record<Provider, string>;
 
-const ALL_KEY_NAMES = ['DODO_KEY', ...Object.values(KEY_ENV)] as const;
+const ALL_KEY_NAMES = ['DODO_KEY', 'WAFFO_MERCHANT_ID', ...Object.values(KEY_ENV)] as const;
 
 /** The value of an env key, trimmed; empty string when unset. */
 export function envKey(name: string): string {
@@ -50,6 +51,8 @@ export const EVIDENCE_DIR = join(REPO_ROOT, '.omo', 'evidence', 'e2e', RUN);
 mkdirSync(EVIDENCE_DIR, { recursive: true });
 
 const SECRET_PATTERN = /\b(sk_test_|rk_test_|sk_live_|rk_live_|pdl_sdbx_|pdl_live_|creem_test_|creem_live_|dodo_test_|polar_oat_|polar_pat_|eyJ0eXAi)[A-Za-z0-9_.\-]+/g;
+/** RSA private keys (Waffo): PEM blocks and bare base64 DER */
+const PRIVATE_KEY_PATTERN = /-----BEGIN [A-Z ]*PRIVATE KEY-----[\s\S]*?-----END [A-Z ]*PRIVATE KEY-----|\bMII[A-Za-z0-9+/=]{20,}/g;
 
 /** Replaces every configured key value (and anything shaped like a known key) with <redacted>. */
 export function redact(text: string): string {
@@ -58,7 +61,7 @@ export function redact(text: string): string {
         const value = envKey(name);
         if (value.length >= 8) out = out.split(value).join('<redacted>');
     }
-    return out.replace(SECRET_PATTERN, '<redacted>');
+    return out.replace(SECRET_PATTERN, '<redacted>').replace(PRIVATE_KEY_PATTERN, '<redacted>');
 }
 
 /** Writes a redacted evidence file under .omo/evidence/e2e/<RUN>/ and returns its path. */
@@ -131,6 +134,19 @@ const PREFIX_GUARDS: Partial<Record<Provider, RegExp>> = {
     creem: /^creem_test_/,
 };
 
+/**
+ * Waffo keys don't reveal their environment, so the run needs WAFFO_KEY_ENV=test, and the merchant's API keys (the
+ * GraphQL `apiKeys` query) must all be test keys: then the one signing these requests is a test key too.
+ */
+async function guardWaffo(): Promise<void> {
+    if (envKey('WAFFO_KEY_ENV') !== 'test') abort('WAFFO_KEY_ENV must be "test" for the Waffo E2E');
+    if (!envKey('WAFFO_MERCHANT_ID') || !envKey('WAFFO_E2E_STORE_ID')) return; // reported as a skip by the spec
+    const { waffoGraphql } = await import('./waffo-api');
+    const data = await waffoGraphql<{ apiKeys: { environment: string }[] }>('{ apiKeys { environment } }').catch((error) => abort(`Waffo apiKeys query failed: ${error.message}`));
+    const environments = [...new Set(data.apiKeys.map((key) => key.environment))];
+    if (environments.length !== 1 || environments[0] !== 'test') abort(`Waffo merchant has non-test API keys (${environments.join(', ')}); refusing to run`);
+}
+
 async function runGuards(): Promise<void> {
     await guardDodo();
     for (const provider of PROVIDERS) {
@@ -141,6 +157,7 @@ async function runGuards(): Promise<void> {
     }
     if (providerKey('polar')) await guardPolar(providerKey('polar'));
     if (providerKey('lemonsqueezy')) await guardLemonSqueezy(providerKey('lemonsqueezy'));
+    if (providerKey('waffo')) await guardWaffo();
 }
 
 const guardState = globalThis as typeof globalThis & { __e2eGuards?: Promise<void> };
