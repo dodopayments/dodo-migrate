@@ -5,7 +5,7 @@
 import type { ProductCreateParams } from 'dodopayments/resources/products';
 import type { DiscountCreateParams } from 'dodopayments/resources/discounts';
 import type { TaxCategory } from 'dodopayments/resources/misc';
-import { flatDiscount } from '../../utils/common';
+import { flatDiscount, remainingUses } from '../../utils/common';
 import type { Money, WaffoBillingPeriod, WaffoCoupon, WaffoOnetimeProduct, WaffoPromotionCode, WaffoSubscriptionProduct, WaffoTaxCategory } from './api';
 
 type TimeInterval = 'Day' | 'Week' | 'Month' | 'Year';
@@ -216,11 +216,6 @@ function couponTerms(coupon: WaffoCoupon, context: DiscountContext): Omit<Discou
         subscription_cycles: subscriptionCycles,
         brand_id: context.brandId
     } as Omit<DiscountCreateParams, 'code' | 'name'>;
-}
-
-/** Uses left under a cap (Dodo counts from 0 after migration); null when uncapped */
-function remainingUses(max: number | null | undefined, used: number | null | undefined): number | null {
-    return max == null ? null : max - (used ?? 0);
 }
 
 function codeProblem(code: string): string | null {

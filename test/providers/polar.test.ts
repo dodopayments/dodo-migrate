@@ -169,6 +169,26 @@ describe('polar: discounts (#51 duration and restrictions)', () => {
         expect(result.output).toContain('Skipping discount "NOTYET"');
     }, POLAR_TIMEOUT);
 
+    test('a limited discount counts only the uses left, and one with none left is skipped', async () => {
+        polarFake.reset({
+            discounts: [
+                discount('MOSTLYUSED', { maxRedemptions: 100, redemptionsCount: 95 }),
+                discount('USEDUP', { maxRedemptions: 10, redemptionsCount: 10 }),
+                discount('OVERUSED', { maxRedemptions: 10, redemptionsCount: 12 }),
+                discount('OPENUSED', { maxRedemptions: null, redemptionsCount: 40 })
+            ]
+        });
+
+        const result = await runHandler(polarProvider.handler, argv('discounts'));
+
+        expect(dodo.discounts.map(({ code, usage_limit }) => ({ code, usage_limit }))).toEqual([
+            { code: 'MOSTLYUSED', usage_limit: 5 },
+            { code: 'OPENUSED', usage_limit: null }
+        ]);
+        expect(result.output).toContain('Skipping discount "USEDUP" - all 10 of its uses have been redeemed');
+        expect(result.output).toContain('Skipping discount "OVERUSED" - all 10 of its uses have been redeemed');
+    }, POLAR_TIMEOUT);
+
     test('repeating 3 months on a yearly-only product is 1 billing period', async () => {
         polarFake.reset({ products: [yearlyProduct('p_year')], discounts: [repeating('R3YEAR', 3, ['p_year'])] });
 

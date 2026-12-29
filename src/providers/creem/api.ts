@@ -41,6 +41,8 @@ export type CreemDiscount = {
     percentage: number | null;
     amount: number | null;
     max_redemptions: number | null;
+    /** Uses already redeemed */
+    redeem_count?: number | null;
     duration: 'once' | 'forever' | 'repeating';
     duration_in_months: number | null;
     applies_to_products: string[] | null;

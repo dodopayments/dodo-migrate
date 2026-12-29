@@ -238,6 +238,27 @@ describe('creem', () => {
             expect(result.output).toContain('[WARNING]');
         });
 
+        test('a limited discount counts only the uses left, and one with none left is skipped', async () => {
+            createCreemFake({
+                products: [monthly],
+                discounts: [
+                    creemDiscount({ id: 'd1', code: 'MOSTLYUSED', max_redemptions: 100, redeem_count: 95, applies_to_products: ['prod_monthly'] }),
+                    creemDiscount({ id: 'd2', code: 'USEDUP', max_redemptions: 10, redeem_count: 10, applies_to_products: ['prod_monthly'] }),
+                    creemDiscount({ id: 'd3', code: 'OVERUSED', max_redemptions: 10, redeem_count: 12, applies_to_products: ['prod_monthly'] }),
+                    creemDiscount({ id: 'd4', code: 'OPENUSED', max_redemptions: null, redeem_count: 40, applies_to_products: ['prod_monthly'] })
+                ]
+            });
+
+            const result = await runHandler(creemProvider.handler, argv(dodo, 'products,discounts'));
+
+            expect(dodo.discounts.map(({ code, usage_limit }) => ({ code, usage_limit }))).toEqual([
+                { code: 'MOSTLYUSED', usage_limit: 5 },
+                { code: 'OPENUSED', usage_limit: null }
+            ]);
+            expect(result.output).toContain('Skipping discount "USEDUP" - all 10 of its uses have been redeemed');
+            expect(result.output).toContain('Skipping discount "OVERUSED" - all 10 of its uses have been redeemed');
+        });
+
         test('inactive discounts are skipped', async () => {
             createCreemFake({
                 products: [monthly],

@@ -2,7 +2,7 @@ import DodoPayments from 'dodopayments';
 import { select, checkbox, password } from '@inquirer/prompts';
 import { logger } from '../../utils/logger';
 import { getDodoCredentials, setupDodoClient, selectDodoBrand, mapMigratedProducts, listDiscountCodes, mapCustomersByEmail } from '../../utils/dodo';
-import { describeDiscountValue, flatDiscount, trialPeriodDays, type FlatCurrencyOption } from '../../utils/common';
+import { describeDiscountValue, flatDiscount, remainingUses, trialPeriodDays, type FlatCurrencyOption } from '../../utils/common';
 
 /**
  * Converts a Paddle price's trial_period ({ interval, frequency }) to days.
@@ -614,12 +614,18 @@ async function migrateDiscounts(apiKey: string, client: DodoPayments, brand_id: 
                 ? 1
                 : (discount.maximum_recurring_intervals ?? null);
 
+            const usageLimit = remainingUses(discount.usage_limit || null, discount.times_used);
+            if (usageLimit !== null && usageLimit <= 0) {
+                logger.warn(`Skipping discount "${discount.code}" - all ${discount.usage_limit} of its uses have been redeemed`);
+                continue;
+            }
+
             const transformedDiscount: DiscountToMigrate = {
                 code: discount.code,
                 name: discount.description || discount.code,
                 type: discountType,
                 amount: discountValue,
-                usage_limit: discount.usage_limit || null,
+                usage_limit: usageLimit,
                 expires_at: expiresAt,
                 restricted_to: restrictedTo,
                 subscription_cycles: subscriptionCycles,

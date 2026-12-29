@@ -64,7 +64,7 @@ dodo-migrate stripe --migrate-types=customers,products
   periods of the plans it applies to (on yearly-only plans, one per started year)
 - Product restrictions (`applies_to`), mapped to the Dodo Payments products migrated from those Stripe products.
   Migrate products first: a restricted coupon whose products have not been migrated yet is skipped with a warning
-- Usage limits and expiration dates
+- Expiration dates, and usage limits counting only the uses left: a limit of 100 with 95 used becomes 5, and a code with none left is skipped
 - Valid coupons only
 
 **Customers:**

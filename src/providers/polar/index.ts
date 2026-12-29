@@ -3,7 +3,7 @@ import DodoPayments from 'dodopayments';
 import { select, checkbox, password } from '@inquirer/prompts';
 import { logger } from '../../utils/logger';
 import { getDodoCredentials, setupDodoClient, selectDodoBrand, mapMigratedProducts, listDiscountCodes, mapCustomersByEmail } from '../../utils/dodo';
-import { delay, describeDiscountValue, flatDiscount, monthsToCycles, retryWithBackoff, trialPeriodDays, type FlatCurrencyOption, type LicenseKeyToMigrate, type PlanInterval } from '../../utils/common';
+import { delay, describeDiscountValue, flatDiscount, monthsToCycles, remainingUses, retryWithBackoff, trialPeriodDays, type FlatCurrencyOption, type LicenseKeyToMigrate, type PlanInterval } from '../../utils/common';
 import { Product } from '@polar-sh/sdk/models/components/product.js';
 
 export default {
@@ -673,12 +673,18 @@ async function migrateDiscounts(polar: Polar, client: DodoPayments, organization
                 expiresAt = discount.endsAt instanceof Date ? discount.endsAt.toISOString() : String(discount.endsAt);
             }
 
+            const usageLimit = remainingUses(discount.maxRedemptions || null, discount.redemptionsCount);
+            if (usageLimit !== null && usageLimit <= 0) {
+                logger.warn(`Skipping discount "${discount.code}" - all ${discount.maxRedemptions} of its uses have been redeemed`);
+                continue;
+            }
+
             const transformedDiscount: DiscountToMigrate = {
                 code: discount.code,
                 name: discount.name || discount.code,
                 type: discountType,
                 amount: discountValue,
-                usage_limit: discount.maxRedemptions || null,
+                usage_limit: usageLimit,
                 expires_at: expiresAt,
                 restricted_to: restrictedTo,
                 subscription_cycles: subscriptionCycles,

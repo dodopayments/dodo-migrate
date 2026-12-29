@@ -456,6 +456,26 @@ describe('stripe', () => {
             ]);
         });
 
+        test('counts only the uses left and skips a coupon with none left', async () => {
+            stripeFake.reset({
+                coupons: [
+                    coupon('MOSTLYUSED', { max_redemptions: 100, times_redeemed: 95 }),
+                    coupon('USEDUP', { max_redemptions: 10, times_redeemed: 10 }),
+                    coupon('OVERUSED', { max_redemptions: 10, times_redeemed: 12 }),
+                    coupon('OPENUSED', { max_redemptions: null, times_redeemed: 40 })
+                ]
+            });
+
+            const result = await migrate(dodo, 'coupons');
+
+            expect(dodo.discounts.map(({ code, usage_limit }) => ({ code, usage_limit }))).toEqual([
+                { code: 'MOSTLYUSED', usage_limit: 5 },
+                { code: 'OPENUSED', usage_limit: null }
+            ]);
+            expect(result.output).toContain('Skipping coupon USEDUP - all 10 of its uses have been redeemed');
+            expect(result.output).toContain('Skipping coupon OVERUSED - all 10 of its uses have been redeemed');
+        });
+
         test('migrates fixed-amount coupons as flat discounts, one currency row per Stripe currency', async () => {
             stripeFake.reset({
                 coupons: [
