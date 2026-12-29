@@ -4,7 +4,7 @@
 import type { ProductCreateParams } from 'dodopayments/resources/products';
 import type { DiscountCreateParams } from 'dodopayments/resources/discounts';
 import type { TaxCategory } from 'dodopayments/resources/misc';
-import { monthsToCycles, type PlanInterval } from '../../utils/common';
+import { monthsToCycles, remainingUses, type PlanInterval } from '../../utils/common';
 import type { CreemDiscount, CreemLicenseFeature, CreemProduct } from './api';
 
 type TimeInterval = 'Day' | 'Week' | 'Month' | 'Year';
@@ -156,6 +156,11 @@ export function planDiscount(discount: CreemDiscount, context: DiscountContext):
         }
     }
 
+    const usageLimit = remainingUses(discount.max_redemptions || null, discount.redeem_count);
+    if (usageLimit !== null && usageLimit <= 0) {
+        return { skip: `Skipping discount "${discount.code}" - all ${discount.max_redemptions} of its uses have been redeemed` };
+    }
+
     let subscriptionCycles: number | null = null;
     let warning: string | undefined;
     if (discount.duration === 'once') {
@@ -183,7 +188,7 @@ export function planDiscount(discount: CreemDiscount, context: DiscountContext):
             name: discount.name || discount.code,
             type: 'percentage',
             amount: basisPoints,
-            usage_limit: discount.max_redemptions || null,
+            usage_limit: usageLimit,
             expires_at: discount.expiry_date ?? null,
             restricted_to: restrictedTo,
             subscription_cycles: subscriptionCycles,

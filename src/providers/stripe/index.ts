@@ -2,7 +2,7 @@ import Stripe from 'stripe';
 import DodoPayments from 'dodopayments';
 import { input, select, checkbox } from '@inquirer/prompts';
 import { logger } from '../../utils/logger';
-import { delay, describeDiscountValue, flatDiscount, monthsToCycles, retryWithBackoff, type PlanInterval } from '../../utils/common';
+import { delay, describeDiscountValue, flatDiscount, monthsToCycles, remainingUses, retryWithBackoff, type PlanInterval } from '../../utils/common';
 import { getDodoCredentials, setupDodoClient, selectDodoBrand } from '../../utils/dodo';
 import type { CustomerCreateParams } from 'dodopayments/resources/customers';
 import type { Price, ProductListResponse } from 'dodopayments/resources/products';
@@ -524,10 +524,16 @@ async function migrateCoupons(stripe: Stripe, client: DodoPayments, brand_id: st
                 if (converted.warning) cycleWarnings.set(coupon.id, converted.warning);
             }
 
+            const usageLimit = remainingUses(coupon.max_redemptions || null, coupon.times_redeemed);
+            if (usageLimit !== null && usageLimit <= 0) {
+                logger.warn(`Skipping coupon ${coupon.id} - all ${coupon.max_redemptions} of its uses have been redeemed`);
+                continue;
+            }
+
             const common = {
                 code: coupon.id,
                 name: coupon.name || coupon.id,
-                usage_limit: coupon.max_redemptions || null,
+                usage_limit: usageLimit,
                 expires_at: coupon.redeem_by ? new Date(coupon.redeem_by * 1000).toISOString() : null,
                 restricted_to: restrictedTo,
                 subscription_cycles: subscriptionCycles,

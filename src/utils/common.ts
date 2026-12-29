@@ -65,6 +65,15 @@ export function trialPeriodDays(interval: string | null | undefined, count: numb
     return count * daysPerInterval;
 }
 
+/**
+ * Uses left under a discount's cap, for Dodo Payments' usage_limit (Dodo counts redemptions from 0 after migration).
+ * Returns null when the discount is uncapped. A result of 0 or less means every use is spent and the code should be
+ * skipped. A missing used count is treated as 0.
+ */
+export function remainingUses(max: number | null | undefined, used: number | null | undefined): number | null {
+    return max == null ? null : max - (used ?? 0);
+}
+
 export interface FlatCurrencyOption {
     /** Uppercase ISO code (Dodo's Currency type; an unsupported code is rejected by the API when the discount is created) */
     currency: Currency;

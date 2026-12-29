@@ -55,7 +55,7 @@ dodo-migrate gumroad \
 - Tax category is set to `digital_products`
 
 **Discount codes:**
-- Percentage codes, and fixed amount codes (in the currency of their products), with their usage limit, start date, and expiry date
+- Percentage codes, and fixed amount codes (in the currency of their products), with their start date, expiry date, and usage limit, counting only the uses left: a limit of 100 with 95 used becomes 5, and a code with none left is skipped
 - Codes for specific products are restricted to the Dodo Payments products made from those products. Universal codes apply to all products.
 - Expired codes, 0% codes, and fixed amount codes on products in different currencies are skipped with a warning
 

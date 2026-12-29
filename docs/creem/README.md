@@ -57,7 +57,7 @@ Without a terminal (CI, scripts, `</dev/null`) the migrator asks nothing: `--pro
 - Products with a license key feature get license keys turned on, with the same activation limit
 
 **Discount codes** (active, unexpired codes):
-- Percentage codes, with their usage limit and expiry date
+- Percentage codes, with their expiry date and their usage limit, counting only the uses left: a limit of 100 with 95 used becomes 5, and a code with none left is skipped
 - Duration: `once` applies to the first payment, `forever` to every renewal, and `repeating` to the given number of months. On yearly plans, months are rounded up to whole years (14 months is 2 renewals). When a code applies to both monthly and yearly plans, the preview warns that the number of months is used as the number of renewals.
 - Codes stay restricted to the Dodo Payments products made from their Creem products. A code whose products have not been migrated is skipped with a warning.
 - Fixed amount codes are skipped with a warning (Dodo Payments supports percentage codes only)

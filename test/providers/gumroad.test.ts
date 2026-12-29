@@ -369,6 +369,29 @@ describe('gumroad: offer codes', () => {
         expect(dodo.discounts[0].usage_limit).toBeNull();
     }, TIMEOUT);
 
+    test('a limited code counts only the uses left, and one with none left is skipped', async () => {
+        gumroad({
+            products: catalog(),
+            offerCodes: {
+                gum_ebook: [
+                    offerCode('oc_1', 'MOSTLYUSED', { universal: true, max_purchase_count: 100, times_used: 95 }),
+                    offerCode('oc_2', 'USEDUP', { universal: true, max_purchase_count: 10, times_used: 10 }),
+                    offerCode('oc_3', 'OVERUSED', { universal: true, max_purchase_count: 10, times_used: 12 }),
+                    offerCode('oc_4', 'OPENUSED', { universal: true, max_purchase_count: null, times_used: 40 })
+                ]
+            }
+        });
+
+        const result = await run('products,discounts');
+
+        expect(dodo.discounts.map(({ code, usage_limit }) => ({ code, usage_limit }))).toEqual([
+            { code: 'MOSTLYUSED', usage_limit: 5 },
+            { code: 'OPENUSED', usage_limit: null }
+        ]);
+        expect(result.output).toContain('Skipping discount code USEDUP - all 10 of its uses have been redeemed');
+        expect(result.output).toContain('Skipping discount code OVERUSED - all 10 of its uses have been redeemed');
+    }, TIMEOUT);
+
     test('a universal code applies to all products (restricted_to null) and is created once', async () => {
         const universal = offerCode('oc_all', 'ALL10', { universal: true });
         gumroad({ products: catalog(), offerCodes: { gum_ebook: [universal], gum_club: [universal] } });

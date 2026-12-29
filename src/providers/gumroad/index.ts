@@ -3,7 +3,7 @@ import { password, select, checkbox } from '@inquirer/prompts';
 import type { ProductCreateParams, ProductListResponse } from 'dodopayments/resources/products';
 import type { DiscountCreateParams } from 'dodopayments/resources/discounts';
 import { logger } from '../../utils/logger';
-import { delay, describeDiscountValue, flatDiscount, retryWithBackoff, type FlatCurrencyOption } from '../../utils/common';
+import { delay, describeDiscountValue, flatDiscount, remainingUses, retryWithBackoff, type FlatCurrencyOption } from '../../utils/common';
 import { getDodoCredentials, setupDodoClient, selectDodoBrand } from '../../utils/dodo';
 
 const GUMROAD_API = 'https://api.gumroad.com/v2';
@@ -47,6 +47,8 @@ type GumroadOfferCode = {
     percent_off?: number;
     amount_cents?: number;
     max_purchase_count: number | null;
+    /** Uses already redeemed */
+    times_used?: number;
     universal: boolean;
     valid_at: string | null;
     expires_at: string | null;
@@ -521,11 +523,17 @@ async function migrateDiscounts(
             }
         }
 
+        const usageLimit = remainingUses(code.max_purchase_count || null, code.times_used);
+        if (usageLimit !== null && usageLimit <= 0) {
+            logger.warn(`Skipping discount code ${code.name} - all ${code.max_purchase_count} of its uses have been redeemed`);
+            continue;
+        }
+
         toCreate.push({
             code: code.name,
             name: code.name,
             ...value,
-            usage_limit: code.max_purchase_count || null,
+            usage_limit: usageLimit,
             starts_at: code.valid_at,
             expires_at: code.expires_at,
             restricted_to: restrictedTo,

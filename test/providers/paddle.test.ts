@@ -418,6 +418,27 @@ describe('paddle provider (mocked contract)', () => {
             expect(discountBody('NODESC')).toMatchObject({ name: 'NODESC', usage_limit: null, expires_at: null });
         });
 
+        test('counts only the uses left and skips a discount with none left', async () => {
+            createPaddleFake({
+                discounts: [
+                    discount('MOSTLYUSED', { usage_limit: 100, times_used: 95 }),
+                    discount('USEDUP', { usage_limit: 10, times_used: 10 }),
+                    discount('OVERUSED', { usage_limit: 10, times_used: 12 }),
+                    discount('OPENUSED', { usage_limit: null, times_used: 40 })
+                ]
+            });
+
+            const result = await run(argv('discounts'));
+
+            expect(result.exitCodes).toEqual([0]);
+            expect(discountBody('MOSTLYUSED')!.usage_limit).toBe(5);
+            expect(discountBody('OPENUSED')!.usage_limit).toBeNull();
+            expect(discountBody('USEDUP')).toBeUndefined();
+            expect(discountBody('OVERUSED')).toBeUndefined();
+            expect(result.output).toContain('Skipping discount "USEDUP" - all 10 of its uses have been redeemed');
+            expect(result.output).toContain('Skipping discount "OVERUSED" - all 10 of its uses have been redeemed');
+        });
+
         test('skips per-seat and unknown types, inactive, expired, code-less and out-of-range discounts', async () => {
             createPaddleFake({
                 discounts: [
