@@ -26,8 +26,8 @@ async function listAllStripe<T>(list: Stripe.ApiListPromise<T>): Promise<T[]> {
 /**
  * Collects every item of a Dodo Payments list call.
  *
- * The first request must pass page_number: 0. The Dodo API is zero-based, but the SDK's pagination assumes the first
- * page is 1 when page_number is absent and then requests page_number + 1, which would skip page 1 entirely.
+ * The first request passes page_number: 0, because the Dodo API is zero-based. dodopayments before 2.74 skipped page 1
+ * when page_number was absent.
  */
 async function listAllDodo<T>(firstPage: Promise<{ items: T[]; hasNextPage(): boolean; getNextPage(): Promise<any> }>): Promise<T[]> {
     const items: T[] = [];
