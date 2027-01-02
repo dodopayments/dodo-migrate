@@ -88,7 +88,7 @@ async function fetchMigratedDodoProducts(client: ReturnType<typeof setupDodoClie
     const duplicates = new Set<string>();
 
     try {
-        // The Dodo API is zero-based. dodopayments before 2.74 skipped page 1 when page_number was absent.
+        // The Dodo API is zero-based. dodopayments before 2.69 skipped page 1 when page_number was absent.
         let page = await client.products.list({ brand_id: brandId, page_number: 0, page_size: DODO_PAGE_SIZE });
         while (true) {
             for (const product of page.items) {
